@@ -172,7 +172,6 @@
     <Compile Include="Metadata.cs" />
     <Compile Include="EmulationProfile.cs" />
     <Compile Include="EmulatorType.cs" />
-    <Compile Include="Github.cs" />
     <Compile Include="InputListening\InputListener.cs" />
     <Compile Include="InputListening\InputListenerDirectInput.cs" />
     <Compile Include="InputListening\InputListenerRawInput.cs" />

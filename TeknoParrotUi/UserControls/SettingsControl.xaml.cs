@@ -33,7 +33,8 @@ namespace TeknoParrotUi.UserControls
             ChkSaveLastPlayed.IsChecked = Lazydata.ParrotData.SaveLastPlayed;
             ChkUseDiscordRPC.IsChecked = Lazydata.ParrotData.UseDiscordRPC;
             ChkConfirmExit.IsChecked = Lazydata.ParrotData.ConfirmExit;
-            ChkCheckForUpdates.IsChecked = Lazydata.ParrotData.CheckForUpdates;
+            ChkCheckForUpdates.IsChecked = false;
+            ChkCheckForUpdates.IsEnabled = false;
             ChkDownloadIcons.IsChecked = Lazydata.ParrotData.DownloadIcons;
             ChkSilentMode.IsChecked = Lazydata.ParrotData.SilentMode;
             ChkUiDisableHardwareAcceleration.IsChecked = Lazydata.ParrotData.UiDisableHardwareAcceleration;
@@ -165,7 +166,7 @@ namespace TeknoParrotUi.UserControls
                 Lazydata.ParrotData.ScoreCollapseGUIKey = $"0x{keyCaptureScoreCollapseKey.VirtualKey:X}";
                 Lazydata.ParrotData.SaveLastPlayed = ChkSaveLastPlayed.IsChecked.Value;
                 Lazydata.ParrotData.UseDiscordRPC = ChkUseDiscordRPC.IsChecked.Value;
-                Lazydata.ParrotData.CheckForUpdates = ChkCheckForUpdates.IsChecked.Value;
+                Lazydata.ParrotData.CheckForUpdates = false;
                 Lazydata.ParrotData.SilentMode = ChkSilentMode.IsChecked.Value;
                 Lazydata.ParrotData.ConfirmExit = ChkConfirmExit.IsChecked.Value;
                 Lazydata.ParrotData.DownloadIcons = ChkDownloadIcons.IsChecked.Value;

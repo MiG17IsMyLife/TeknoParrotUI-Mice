@@ -1,5 +1,5 @@
 {
-  "game_name": "Initial D: Arcade Stage 5 (Export)",
+  "game_name": "Initial D: Arcade Stage 5",
   "game_genre": "Racing",
   "icon_name": "ID5.png",
   "platform": "SEGA Lindbergh Yellow",
@@ -11,5 +11,8 @@
   "intel": "WITH_FIX",
   "intel_issues": null,
   "general_issues": null,
-  "wheel_rotation": "540"
+  "wheel_rotation": "540",
+  "supported_versions": [
+    "Rev. C"
+  ]
 }

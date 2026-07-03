@@ -53,6 +53,8 @@ namespace TeknoParrotUi.Views
             { EmulatorType.RPCS3,            "https://rpcs3.net" },
             { EmulatorType.cxbxr,            "https://cxbx-reloaded.co.uk" },
             { EmulatorType.pcsx2x6,          "https://ps2homebrew-arcade.github.io/pcsx2x6/" },
+            { EmulatorType.MiceTools,        "https://gitea.tendokyu.moe/Bottersnike/micetools" },
+            { EmulatorType.LinuxLoader,      "https://github.com/lindbergh-loader/linuxloader" },
         };
 
         public Library(ContentControl contentControl)
@@ -321,8 +323,6 @@ namespace TeknoParrotUi.Views
 
                 foreach (var gameProfile in GameProfileLoader.UserProfiles)
                 {
-                    var thirdparty = gameProfile.EmulatorType == EmulatorType.SegaTools;
-
                     // Use the translation helper to check if the game matches the selected genre
                     bool matchesGenre = TeknoParrotUi.Helpers.GenreTranslationHelper.DoesGameMatchGenre(selectedInternalGenre, gameProfile);
 
@@ -340,8 +340,7 @@ namespace TeknoParrotUi.Views
                     var item = new ListBoxItem
                     {
                         Content = gameProfile.GameNameInternal +
-                                    (gameProfile.Patreon ? TeknoParrotUi.Properties.Resources.LibrarySubscriptionSuffix : "") +
-                                    (thirdparty ? string.Format(TeknoParrotUi.Properties.Resources.LibraryThirdPartySuffix, gameProfile.EmulatorType) : ""),
+                                    (gameProfile.Patreon ? TeknoParrotUi.Properties.Resources.LibrarySubscriptionSuffix : ""),
                         Tag = gameProfile
                     };
 
@@ -390,8 +389,7 @@ namespace TeknoParrotUi.Views
 
                 if (gameList.Items.Count == 0 && GameProfileLoader.UserProfiles.Count == 0)
                 {
-                    if (MessageBoxHelper.InfoYesNo(Properties.Resources.LibraryNoGames))
-                        Application.Current.Windows.OfType<MainWindow>().Single().contentControl.Content = new SetupWizard(_contentControl, this);
+                    MessageBoxHelper.InfoOK(Properties.Resources.LibraryNoGames);
                 }
             }
 
@@ -412,13 +410,6 @@ namespace TeknoParrotUi.Views
         {
             if (gameList.Items.Count == 0 || listRefreshNeeded)
                 ListUpdate();
-
-            if (Application.Current.Windows.OfType<MainWindow>().Single()._updaterComplete)
-            {
-                Application.Current.Windows.OfType<MainWindow>().Single().updates = new List<GitHubUpdates>();
-                Application.Current.Windows.OfType<MainWindow>().Single().checkForUpdates(true, false);
-                Application.Current.Windows.OfType<MainWindow>().Single()._updaterComplete = false;
-            }
         }
 
         /// <summary>
@@ -475,6 +466,12 @@ namespace TeknoParrotUi.Views
                     loaderExe = ".\\SegaTools\\inject.exe";
                     loaderDll = "idzhook";
                     break;
+                case EmulatorType.MiceTools:
+                    loaderExe = ".\\MiceTools\\mice.exe";
+                    break;
+                case EmulatorType.LinuxLoader:
+                    loaderExe = ".\\LinuxLoader\\linuxloader.exe";
+                    break;
                 case EmulatorType.Dolphin:
                     loaderExe = ".\\CrediarDolphin\\Dolphin.exe";
                     break;
@@ -526,6 +523,37 @@ namespace TeknoParrotUi.Views
                 }
             }
 
+            if (gameProfile.EmulatorType == EmulatorType.MiceTools)
+            {
+                var gameDir = Path.GetDirectoryName(gameProfile.GamePath);
+                var miceSourceExe = ".\\MiceTools\\mice.exe";
+                var miceSourceDll = ".\\MiceTools\\mice.dll";
+
+                if (string.IsNullOrEmpty(gameDir))
+                {
+                    MessageBoxHelper.ErrorOK(Properties.Resources.LibraryGameLocationNotSet);
+                    return false;
+                }
+
+                if (!File.Exists(miceSourceDll))
+                {
+                    MessageBoxHelper.ErrorOK(string.Format(Properties.Resources.LibraryCantFindLoader, miceSourceDll));
+                    return false;
+                }
+
+                try
+                {
+                    File.Copy(miceSourceExe, Path.Combine(gameDir, "mice.exe"), true);
+                    File.Copy(miceSourceDll, Path.Combine(gameDir, "mice.dll"), true);
+                    loaderExe = Path.Combine(gameDir, "mice.exe");
+                }
+                catch (Exception ex)
+                {
+                    MessageBoxHelper.ErrorOK($"Failed to prepare MiceTools: {ex.Message}");
+                    return false;
+                }
+            }
+
             if (gameProfile.ProfileName == "tatsuvscap")
             {
                 if (!File.Exists(".\\CrediarDolphin\\User\\Wii\\title\\00000001\\00000002\\data\\RVA.txt"))
@@ -536,7 +564,12 @@ namespace TeknoParrotUi.Views
             }
 
             // Check second exe
-            if (gameProfile.HasTwoExecutables)
+            var requiresSecondExecutable = gameProfile.HasTwoExecutables &&
+                (gameProfile.EmulatorType != EmulatorType.MiceTools &&
+                 gameProfile.EmulatorType != EmulatorType.LinuxLoader ||
+                 gameProfile.ConfigValues.Any(x => x.FieldName == "Launch ServerBox" && x.FieldValue == "1"));
+
+            if (requiresSecondExecutable)
             {
                 if (string.IsNullOrEmpty(gameProfile.GamePath2))
                 {
@@ -2030,9 +2063,6 @@ namespace TeknoParrotUi.Views
                 { "GoldenTeeLive2017", "gt17" },
                 { "GoldenTeeLive2018", "gt18" },
                 { "GoldenTeeLive2019", "gt19" },
-                { "ID6", "ID6" },
-                { "ID7", "ID7" },
-                { "ID8", "ID8" },
                 { "or2spdlx", "or2spdlx" },
                 { "PowerPuttLive2012", "ppl12" },
                 { "PowerPuttLive2013", "ppl13" },

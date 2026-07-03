@@ -8,6 +8,7 @@ using System.Linq;
 using System.Management;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
@@ -37,12 +38,24 @@ namespace TeknoParrotUi.Views
         private static string GetTpVersions()
         {
             StringBuilder versionInfo = new StringBuilder();
-            foreach (var component in MainWindow.components)
-            {
-                versionInfo.AppendLine($"- {component.name}: {component._localVersion}");
-            }
+            AppendComponentVersion(versionInfo, "TeknoParrotUI", Assembly.GetExecutingAssembly().Location);
+            AppendComponentVersion(versionInfo, "MiceTools", Path.Combine("MiceTools", "mice.exe"));
+            AppendComponentVersion(versionInfo, "LinuxLoader", Path.Combine("LinuxLoader", "linuxloader.exe"));
 
             return versionInfo.ToString();
+        }
+
+        private static void AppendComponentVersion(StringBuilder versionInfo, string name, string path)
+        {
+            if (!File.Exists(path))
+            {
+                versionInfo.AppendLine($"- {name}: {TeknoParrotUi.Properties.Resources.UpdaterNotInstalled}");
+                return;
+            }
+
+            var fvi = FileVersionInfo.GetVersionInfo(path);
+            var version = !string.IsNullOrWhiteSpace(fvi.ProductVersion) ? fvi.ProductVersion : "unknown";
+            versionInfo.AppendLine($"- {name}: {version}");
         }
 
         private static string GetCpuName()

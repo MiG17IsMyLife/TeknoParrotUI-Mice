@@ -74,18 +74,6 @@
                 IsChecked="{Binding IsLeftDrawerOpen, ElementName=DrawerHost}"
                 Style="{StaticResource MaterialDesignHamburgerToggleButton}" />
                     </Grid>
-                    <Button
-            DockPanel.Dock="Top"
-            x:Name="updateButton"
-            Margin="10,10,10,0"
-            Background="{DynamicResource MaterialDesign.Brush.Primary.Light}"
-            Click="Button_Click_1"
-            Command="{x:Static materialDesign:DrawerHost.CloseDrawerCommand}"
-            CommandParameter="{x:Static Dock.Left}"
-            Content="{x:Static p:Resources.MainInstallUpdates}"
-            Foreground="{DynamicResource MaterialDesign.Brush.Primary.Light.Foreground}"
-            Visibility="Collapsed" />
-
                     <Separator DockPanel.Dock="Top" Margin="10,15,10,15" />
 
                     <!-- Main menu buttons grid -->
@@ -206,14 +194,6 @@
                  CommandParameter="{x:Static Dock.Left}"
                  Content="{x:Static p:Resources.MainQuit}"
                  DockPanel.Dock="Bottom" />
-                    <Button
-                 Margin="5,0,5,10"
-                 VerticalAlignment="Bottom"
-                 Click="BtnCheckUpdates"
-                 Command="{x:Static materialDesign:DrawerHost.CloseDrawerCommand}"
-                 CommandParameter="{x:Static Dock.Left}"
-                 Content="{x:Static p:Resources.MainCheckUpdates}"
-                 DockPanel.Dock="Bottom" />
                 </DockPanel>
             </materialDesign:DrawerHost.LeftDrawerContent>
             <Grid>
@@ -280,18 +260,6 @@
                                 <Image Source="/Resources/minimize.png" />
                             </DockPanel>
                         </Button>
-                        <TextBlock
-                            x:Name="UpdateAvailableText"
-                            Grid.Column="1"
-                            Grid.ColumnSpan="2"
-                            Width="161"
-                            Height="16"
-                            Margin="0,6"
-                            HorizontalAlignment="Left"
-                            VerticalAlignment="Center"
-                            FontSize="12"
-                            Text="{x:Static p:Resources.MainUpdateAvailable}"
-                            Visibility="Hidden" />
                         <StackPanel
                             Grid.Column="2"
                             Grid.ColumnSpan="3"

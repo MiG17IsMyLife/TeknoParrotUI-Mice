@@ -1,7 +1,7 @@
 {
-  "game_name": "Initial D: Arcade Stage 4 (Export)",
+  "game_name": "Initial D4(EXP)",
   "game_genre": "Racing",
-  "icon_name": "ID4Exp.png",
+  "icon_name": "ID4Jap.png",
   "platform": "SEGA Lindbergh Yellow",
   "release_year": "2007",
   "nvidia": "OK",
@@ -11,5 +11,10 @@
   "intel": "WITH_FIX",
   "intel_issues": null,
   "general_issues": null,
-  "wheel_rotation": "540"
+  "wheel_rotation": "540",
+  "supported_versions": [
+    "Rev. B",
+    "Rev. C",
+    "Rev. D"
+  ]
 }

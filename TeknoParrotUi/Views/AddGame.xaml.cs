@@ -51,9 +51,6 @@ namespace TeknoParrotUi.Views
             int fullGameCount = 0;
             foreach (var gameProfile in GameProfileLoader.GameProfiles)
             {
-                // third-party emulators
-                var thirdparty = gameProfile.EmulatorType == EmulatorType.SegaTools;
-
                 // check the existing user profiles
                 var existing = GameProfileLoader.UserProfiles.FirstOrDefault((profile) => profile.ProfileName == gameProfile.ProfileName) != null;
 
@@ -67,7 +64,6 @@ namespace TeknoParrotUi.Views
                 {
                     Content = gameProfile.GameNameInternal +
                                 (gameProfile.Patreon ? TeknoParrotUi.Properties.Resources.AddGameSubscriptionSuffix : "") +
-                                (thirdparty ? string.Format(TeknoParrotUi.Properties.Resources.AddGameThirdPartySuffix, gameProfile.EmulatorType) : "") +
                                 (existing ? TeknoParrotUi.Properties.Resources.AddGameAddedSuffix : ""),
                     Tag = gameProfile
                 };

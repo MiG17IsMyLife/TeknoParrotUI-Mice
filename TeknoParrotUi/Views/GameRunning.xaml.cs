@@ -32,7 +32,8 @@ namespace TeknoParrotUi.Views
         private static Thread _diThread;
         private static ControlSender _controlSender;
         private static readonly InputListener InputListener = new InputListener();
-        private bool _forceQuit;
+        private volatile bool _forceQuit;
+        private bool _inputListenerStarted;
         private readonly bool _cmdLaunch;
         private static ControlPipe _pipe;
         private static SettingsSyncPipe _settingsSyncPipe;
@@ -243,10 +244,21 @@ namespace TeknoParrotUi.Views
             return IntPtr.Zero;
         }
 
+        public bool ForceQuitRequested => _forceQuit;
+
+        public void RequestForceQuit()
+        {
+            _forceQuit = true;
+        }
+
         public void TerminateThreads()
         {
             _controlSender?.Stop();
-            InputListener?.StopListening();
+            if (_inputListenerStarted)
+            {
+                InputListener?.StopListening();
+                _inputListenerStarted = false;
+            }
 
             if (_inputApi == InputApi.RawInput || _inputApi == InputApi.RawInputTrackball || (_inputApi == InputApi.MergedInput && (_mergedIncludesRawInput || _mergedIncludesRawInputTrackball)))
             {
@@ -264,7 +276,7 @@ namespace TeknoParrotUi.Views
 
         private void ButtonForceQuit_Click(object sender, RoutedEventArgs e)
         {
-            _forceQuit = true;
+            RequestForceQuit();
         }
 
         public void GameRunning_OnUnloaded(object sender, RoutedEventArgs e)
@@ -758,7 +770,8 @@ namespace TeknoParrotUi.Views
                 InputCode.ButtonMode != EmulationProfile.Theatrhythm &&
                 InputCode.ButtonMode != EmulationProfile.FastIo &&
                 InputCode.ButtonMode != EmulationProfile.GunslingerStratos3 &&
-                _gameProfile.EmulatorType != EmulatorType.Dolphin && _gameProfile.EmulatorType != EmulatorType.Play && _gameProfile.EmulatorType != EmulatorType.RPCS3)
+                _gameProfile.EmulatorType != EmulatorType.Dolphin && _gameProfile.EmulatorType != EmulatorType.Play && _gameProfile.EmulatorType != EmulatorType.RPCS3 &&
+                _gameProfile.EmulatorType != EmulatorType.MiceTools)
             {
                 //bool DualJvsEmulation = _gameProfile.ConfigValues.Any(x => x.FieldName == "DualJvsEmulation" && x.FieldValue == "1");
 
@@ -861,8 +874,12 @@ namespace TeknoParrotUi.Views
                 new Thread(_serialPortHandler.ProcessQueue).Start();
             }
 
-            _diThread?.Abort(0);
-            _diThread = CreateInputListenerThread();
+            if (_gameProfile.EmulatorType != EmulatorType.MiceTools)
+            {
+                _diThread?.Abort(0);
+                _diThread = CreateInputListenerThread();
+                _inputListenerStarted = true;
+            }
 
             if (_gameProfile.AllowSettingSync)
             {
@@ -897,7 +914,7 @@ namespace TeknoParrotUi.Views
                     Task.Run(() => Analytics.SendLaunchData(_gameProfile.ProfileName, _gameProfile.EmulatorType));
                 Thread.Sleep(200);
                 var processManager = new GameProcessManager(this, _gameProfile, _gameLocation, _gameLocation2,
-                    _twoExes, _secondExeFirst, _secondExeArguments, _isTest, ref _forceQuit, _library);
+                    _twoExes, _secondExeFirst, _secondExeArguments, _isTest, _library);
                 processManager.CreateGameProcess(loaderExe, loaderDll, textBoxConsole, _runEmuOnly, _cmdLaunch);
                 if (_startMinimized)
                 {

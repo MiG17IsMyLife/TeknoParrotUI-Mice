@@ -1,7 +1,6 @@
 using MaterialDesignColors;
 using MaterialDesignThemes.Wpf;
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -12,13 +11,9 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
-using CefSharp;
-using CefSharp.Wpf;
 using TeknoParrotUi.Common;
 using TeknoParrotUi.Helpers;
-using TeknoParrotUi.Views;
 using System.IO.MemoryMappedFiles;
-using TeknoParrotUi.Properties;
 using System.Globalization;
 
 namespace TeknoParrotUi
@@ -26,9 +21,7 @@ namespace TeknoParrotUi
     /// <summary>
     /// Interaction logic for App.xaml
     /// </summary>
-    /// 
-    // Hello
-    public partial class App
+    public partial class App : Application
     {
         private GameProfile _profile;
         private bool _emuOnly, _test, _tpOnline, _startMin;
@@ -44,8 +37,6 @@ namespace TeknoParrotUi
 
         public static bool Is64Bit()
         {
-            // for testing
-            //return false;
             return Environment.Is64BitOperatingSystem;
         }
 
@@ -236,7 +227,7 @@ namespace TeknoParrotUi
             return (tp != null && tp.GetValue("PatreonSerialKey") != null);
         }
 
-        private void Application_Startup(object sender, StartupEventArgs e)
+        private void Application_Startup(object sender, System.Windows.StartupEventArgs e)
         {
             bool createdNew;
             _mutex = new Mutex(true, MutexName, out createdNew);
@@ -290,21 +281,9 @@ namespace TeknoParrotUi
                 Environment.Exit(1);
             });
             // Localization testing without changing system language.
-            // Language code list: https://docs.microsoft.com/en-us/openspecs/windows_protocols/ms-lcid/70feba9f-294e-491e-b6eb-56532684c37f
-            //System.Threading.Thread.CurrentThread.CurrentUICulture = new System.Globalization.CultureInfo("fr-FR");
-
             HandleArgs(e.Args);
             if (!Lazydata.ParrotData.HasReadPolicies)
             {
-                MessageBox.Show(
-                    TeknoParrotUi.Properties.Resources.AppPrivacyNoticeMessage,
-                    TeknoParrotUi.Properties.Resources.AppPrivacyNoticeTitle, MessageBoxButton.OK, MessageBoxImage.Information);
-                var policyWindow = new PoliciesWindow(0, Current);
-                policyWindow.ShowDialog();
-
-                policyWindow.SetPolicyText(1);
-                policyWindow.ShowDialog();
-
                 Lazydata.ParrotData.HasReadPolicies = true;
                 JoystickHelper.Serialize();
             }
@@ -388,10 +367,8 @@ namespace TeknoParrotUi
                 if (HandleArgs(e.Args) && Views.Library.ValidateAndRun(_profile, out var loader, out var dll, _emuOnly, null, _test))
                 {
                     var gamerunning = new Views.GameRunning(_profile, loader, dll, _test, _emuOnly, _profileLaunch, null, _startMin);
-                    // Args ok, let's do stuff
                     var window = new Window
                     {
-                        //fuck you nezarn no more resizing smh /s
                         Title = TeknoParrotUi.Properties.Resources.AppGameRunningTitle,
                         Content = gamerunning,
                         MaxWidth = 800,
@@ -404,7 +381,6 @@ namespace TeknoParrotUi
                         window.WindowState = WindowState.Minimized;
                     }
 
-                    //             d:DesignHeight="800" d:DesignWidth="800" Loaded="GameRunning_OnLoaded" Unloaded="GameRunning_OnUnloaded">
                     window.Dispatcher.ShutdownStarted += (x, x2) => gamerunning.GameRunning_OnUnloaded(null, null);
 
                     window.Show();
@@ -495,7 +471,7 @@ namespace TeknoParrotUi
 
         public OAuthHelper OAuthHelper { get; private set; }
 
-        protected override async void OnStartup(StartupEventArgs e)
+        protected override async void OnStartup(System.Windows.StartupEventArgs e)
         {
             // Load ParrotData and apply language BEFORE base.OnStartup
             try

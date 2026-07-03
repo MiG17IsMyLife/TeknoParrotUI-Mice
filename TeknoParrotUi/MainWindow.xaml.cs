@@ -2,23 +2,14 @@ using CefSharp;
 using CefSharp.Wpf;
 using MaterialDesignThemes.Wpf;
 using Microsoft.Win32;
-using Newtonsoft.Json.Linq;
 using System;
-using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
-using System.Net;
-using System.Net.Http;
-using System.Net.Http.Json;
-using System.Reflection;
-using System.Text;
-using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using TeknoParrotUi.Common;
@@ -27,8 +18,6 @@ using TeknoParrotUi.Views;
 using Application = System.Windows.Application;
 using System.IO.MemoryMappedFiles;
 using System.Windows.Interop;
-using System.Text.Json;
-using TeknoParrotUi.Properties;
 
 namespace TeknoParrotUi
 {
@@ -41,12 +30,9 @@ namespace TeknoParrotUi
         private readonly Library _library;
         private readonly Patreon _patron = new Patreon();
         private readonly AddGame _addGame;
-        private UpdaterDialog _updater;
         private bool _showingDialog;
         private bool _allowClose;
-        public bool _updaterComplete = false;
         private bool _cefInit = false;
-        public List<GitHubUpdates> updates = new List<GitHubUpdates>();
         private HwndSource _source;
         private uint WM_PROTOCOLACTIVATION;
 
@@ -322,459 +308,25 @@ namespace TeknoParrotUi
         }
 
         /// <summary>
-        /// Manually trigger the update check
+        /// When the window is loaded, DiscordRPC is set.
         /// </summary>
         /// <param name="sender"></param>
         /// <param name="e"></param>
-        private void BtnCheckUpdates(object sender, RoutedEventArgs e)
+        private void Window_Loaded(object sender, RoutedEventArgs e)
         {
-            checkForUpdates(false, true);
-        }
-
-        public class UpdaterComponent
-        {
-            // component name
-            public string name { get; set; }
-            // location of file to check version from, i.e TeknoParrot\TeknoParrot.dll
-            public string location { get; set; }
-            // repository name, if not set it will use name as the repo name
-            public string reponame { get; set; }
-            // if set, the changelog button will link to the commits page, if not it will link to the release directly
-            public bool opensource { get; set; } = true;
-            // if set, the updater will extract the files into this folder rather than the name folder
-            public string folderOverride { get; set; }
-            // if set, it will grab the update from a specific github user's account, if not set it'll use teknogods
-            public string userName { get; set; }
-            public string fullUrl
-            {
-                get { return "https://github.com/" + (!string.IsNullOrEmpty(userName) ? userName : "teknogods") + "/" + (!string.IsNullOrEmpty(reponame) ? reponame : name) + "/"; }
-            }
-            // if set, this will write the version to a text file when extracted then refer to that when checking.
-            public bool manualVersion { get; set; } = false;
-            // local version number
-            public string _localVersion;
-            public string localVersion
-            {
-                get
-                {
-                    if (_localVersion == null)
-                    {
-                        if (File.Exists(location))
-                        {
-                            if (manualVersion)
-                            {
-                                if (File.Exists(Path.GetDirectoryName(location) + "\\.version"))
-                                    _localVersion = File.ReadAllText(Path.GetDirectoryName(location) + "\\.version");
-                                else
-                                    _localVersion = "unknown";
-                            }
-                            else
-                            {
-                                var fvi = FileVersionInfo.GetVersionInfo(location);
-                                var pv = fvi.ProductVersion;
-                                _localVersion = (fvi != null && pv != null) ? pv : "unknown";
-                            }
-                        }
-                        else
-                        {
-                            _localVersion = TeknoParrotUi.Properties.Resources.UpdaterNotInstalled;
-                        }
-                    }
-
-                    return _localVersion;
-                }
-            }
-        }
-
-        public static List<UpdaterComponent> components = new List<UpdaterComponent>()
-        {
-            new UpdaterComponent
-            {
-                name = "TeknoParrotUI",
-                location = Assembly.GetExecutingAssembly().Location
-            },
-            new UpdaterComponent
-            {
-                name = "OpenParrotWin32",
-                location = Path.Combine("OpenParrotWin32", "OpenParrot.dll"),
-                reponame = "OpenParrot"
-            },
-            new UpdaterComponent
-            {
-                name = "OpenParrotx64",
-                location = Path.Combine("OpenParrotx64", "OpenParrot64.dll"),
-                reponame = "OpenParrot"
-            },
-            new UpdaterComponent
-            {
-                name = "OpenSegaAPI",
-                location = Path.Combine("TeknoParrot", "Opensegaapi.dll"),
-                folderOverride = "TeknoParrot"
-            },
-            new UpdaterComponent
-            {
-                name = "TeknoParrot",
-                location = Path.Combine("TeknoParrot", "TeknoParrot.dll"),
-                opensource = false
-            },
-            new UpdaterComponent
-            {
-                name = "TeknoParrotN2",
-                location = Path.Combine("N2", "TeknoParrot.dll"),
-                reponame = "TeknoParrot",
-                opensource = false,
-                folderOverride = "N2"
-            },
-            new UpdaterComponent
-            {
-                name = "OpenSndGaelco",
-                location = Path.Combine("TeknoParrot", "OpenSndGaelco.dll"),
-                folderOverride = "TeknoParrot"
-            },
-            new UpdaterComponent
-            {
-                name = "OpenSndVoyager",
-                location = Path.Combine("TeknoParrot", "OpenSndVoyager.dll"),
-                folderOverride = "TeknoParrot"
-            },
-            new UpdaterComponent
-            {
-                name = "ScoreSubmission",
-                location = Path.Combine("TeknoParrot", "ScoreSubmission.dll"),
-                folderOverride = "TeknoParrot",
-                reponame = "TeknoParrot"
-            },
-            new UpdaterComponent
-            {
-                name = "TeknoDraw",
-                location = Path.Combine("TeknoParrot", "TeknoDraw64.dll"),
-                folderOverride = "TeknoParrot",
-                reponame = "TeknoParrot"
-            },
-            new UpdaterComponent
-            {
-                name = "TeknoParrotElfLdr2",
-                location = Path.Combine("ElfLdr2", "TeknoParrot.dll"),
-                reponame = "TeknoParrot",
-                opensource = false,
-                manualVersion = true,
-                folderOverride = "ElfLdr2"
-            },
-            new UpdaterComponent
-            {
-                name = "FFBBlaster",
-                location = Path.Combine("FFBBlaster","x64","FFBBlaster64.dll"),
-                reponame = "TeknoParrot",
-                opensource = false,
-                manualVersion = false,
-                folderOverride = "FFBBlaster"
-            },
-            new UpdaterComponent
-            {
-                name = "CrediarDolphin",
-                location = Path.Combine("CrediarDolphin", "Dolphin.exe"),
-                reponame = "TeknoParrot",
-                opensource = false,
-                manualVersion = true,
-                folderOverride = "CrediarDolphin"
-            },
-            new UpdaterComponent
-            {
-                name = "Play",
-                location = Path.Combine("Play", "Play.exe"),
-                reponame = "TeknoParrot",
-                opensource = false,
-                manualVersion = true,
-                folderOverride = "Play"
-            },
-            new UpdaterComponent
-            {
-                name = "RPCS3",
-                location = Path.Combine("RPCS3", "rpcs3.exe"),
-                reponame = "TeknoParrot",
-                opensource = false,
-                manualVersion = false,
-                folderOverride = "RPCS3"
-            },
-            new UpdaterComponent
-            {
-                name = "cxbxr",
-                location = Path.Combine("cxbxr", "cxbxr-ldr.exe"),
-                reponame = "TeknoParrot",
-                opensource = false,
-                manualVersion = false,
-                folderOverride = "cxbxr"
-            },
-            new UpdaterComponent
-            {
-                name = "pcsx2x6",
-                location = Path.Combine("pcsx2x6", "pcsx2-qtx64.exe"),
-                reponame = "TeknoParrot",
-                opensource = false,
-                manualVersion = false,
-                folderOverride = "pcsx2x6"
-            },
-        };
-
-        async Task<GithubRelease> GetGithubRelease(UpdaterComponent component)
-        {
-            using (var client = new HttpClient())
-            {
-#if DEBUG
-                //https://github.com/settings/applications/new GET ONE HERE
-                //MAKE SURE YOU DO NOT COMMIT THIS TOKEN IF YOU ADD IT! ONLY USE FOR DEVELOPMENT THEN REMOVE!
-                //(bypasses retarded rate limit)            
-                string secret = string.Empty; //?client_id=CLIENT_ID_HERE&client_secret=CLIENT_SECRET_HERE"
-#else
-                string secret = string.Empty;
-#endif
-                //Github's API requires a user agent header, it'll 403 without it
-                client.DefaultRequestHeaders.Add("User-Agent", "TeknoParrot");
-                var reponame = !string.IsNullOrEmpty(component.reponame) ? component.reponame : component.name;
-                var url = $"https://api.github.com/repos/{(!string.IsNullOrEmpty(component.userName) ? component.userName : "teknogods")}/{reponame}/releases/tags/{component.name}{secret}";
-                Debug.WriteLine($"Updater url for {component.name}: {url}");
-                var response = await client.GetAsync(url);
-
-                if (response.IsSuccessStatusCode)
-                {
-                    var release = await response.Content.ReadAsAsync<GithubRelease>();
-                    return release;
-                }
-                else
-                {
-                    // Handle github exceptions nicely
-                    string message = TeknoParrotUi.Properties.Resources.MainUnknownException;
-                    string mediaType = response.Content.Headers.ContentType.MediaType;
-                    string body = await response.Content.ReadAsStringAsync();
-                    HttpStatusCode statusCode = response.StatusCode;
-
-                    if (statusCode == HttpStatusCode.NotFound)
-                    {
-                        message = TeknoParrotUi.Properties.Resources.MainNotFoundError;
-                    }
-                    else if (mediaType == "text/html")
-                    {
-                        message = body.Trim();
-                    }
-                    else if (mediaType == "application/json")
-                    {
-                        var json = JObject.Parse(body);
-                        message = json["message"]?.ToString();
-
-                        if (message.Contains("API rate limit exceeded"))
-                            message = TeknoParrotUi.Properties.Resources.MainUpdateLimitExceeded;
-                    }
-
-                    throw new Exception(message);
-                }
-            }
-        }
-
-        public int GetVersionNumber(string version)
-        {
-            var split = version.Split('.');
-            if (split.Length != 4 || string.IsNullOrEmpty(split[3]) || !int.TryParse(split[3], out var ver))
-            {
-                Debug.WriteLine(string.Format(TeknoParrotUi.Properties.Resources.MainVersionFormattedIncorrectly, version));
-                return 0;
-            }
-            return ver;
-        }
-
-
-        private async Task CheckGithub(UpdaterComponent component)
-        {
-            try
-            {
-                var githubRelease = await GetGithubRelease(component);
-                if (githubRelease != null && githubRelease.assets != null && githubRelease.assets.Count != 0)
-                {
-                    var localVersionString = component.localVersion;
-                    var onlineVersionString = githubRelease.name;
-                    // fix for weird things like OpenParrotx64_1.0.0.30
-                    if (onlineVersionString.Contains(component.name))
-                    {
-                        onlineVersionString = onlineVersionString.Split('_')[1];
-                    }
-
-                    //Debug.WriteLine($"Component: {component.name}");
-                    //Debug.WriteLine($"Local version: '{localVersionString}'");
-                    //Debug.WriteLine($"Online version: '{onlineVersionString}'");
-                    //Debug.WriteLine($"Manual version: {component.manualVersion}");
-
-                    // Set this to true to always treat all versions as an update
-                    // Only useful for testing the update dialog xaml layout in debug builds
-                    bool forceUpdate = false;
-                    bool needsUpdate = false;
-                    // component not installed.
-                    if (localVersionString == TeknoParrotUi.Properties.Resources.UpdaterNotInstalled)
-                    {
-                        needsUpdate = true;
-                    }
-                    else
-                    {
-                        switch (localVersionString)
-                        {
-                            // version number is weird / unable to be formatted
-                            case "unknown":
-                                Debug.WriteLine(string.Format(TeknoParrotUi.Properties.Resources.MainVersionIsWeird, component.name, localVersionString, onlineVersionString));
-                                needsUpdate = localVersionString != onlineVersionString;
-                                break;
-                            default:
-                                int localNumber = GetVersionNumber(localVersionString);
-                                int onlineNumber = GetVersionNumber(onlineVersionString);
-
-                                needsUpdate = localNumber < onlineNumber;
-                                break;
-                        }
-                    }
-
-                    Debug.WriteLine($"{component.name} - local: {localVersionString} | online: {onlineVersionString} | needs update? {needsUpdate}");
-
-                    if (needsUpdate || forceUpdate)
-                    {
-                        var gh = new GitHubUpdates(component, githubRelease, localVersionString, onlineVersionString);
-                        if (!updates.Exists(x => x._componentUpdated.name == gh._componentUpdated.name))
-                        {
-                            updates.Add(gh);
-                        }
-                    }
-                }
-                else
-                {
-                    Debug.WriteLine(string.Format(TeknoParrotUi.Properties.Resources.MainReleaseIsNull, component.name));
-                }
-            }
-            catch (Exception ex)
-            {
-                throw ex;
-            }
-        }
-
-        public async void checkForUpdates(bool secondTime, bool manual)
-        {
-            bool exception = false;
-
-            if (secondTime)
-            {
-                foreach (UpdaterComponent com in components)
-                {
-                    com._localVersion = null;
-                }
-            }
-
-            if (Lazydata.ParrotData.CheckForUpdates || manual)
-            {
-                Application.Current.Windows.OfType<MainWindow>().Single().ShowMessage(TeknoParrotUi.Properties.Resources.MainCheckingForUpdates);
-                foreach (UpdaterComponent component in components)
-                {
-                    try
-                    {
-                        await CheckGithub(component);
-                    }
-                    catch (Exception ex)
-                    {
-                        exception = true;
-                        Application.Current.Windows.OfType<MainWindow>().Single().ShowMessage(string.Format(TeknoParrotUi.Properties.Resources.MainErrorCheckingUpdatesFor, component.name, ex.Message));
-                    }
-                }
-            }
-            else if (!Lazydata.ParrotData.CheckForUpdates && !manual)
-            {
-                return;
-            }
-            if (updates.Count > 0)
-            {
-                Application.Current.Windows.OfType<MainWindow>().Single().ShowMessage(TeknoParrotUi.Properties.Resources.MainUpdatesAvailable);
-                _updater = new UpdaterDialog(updates, contentControl, _library);
-                updateButton.Visibility = Visibility.Visible;
-                UpdateAvailableText.Visibility = Visibility.Visible;
-
-
-            }
-            else if (!exception)
-            {
-                Application.Current.Windows.OfType<MainWindow>().Single().ShowMessage(TeknoParrotUi.Properties.Resources.MainNoUpdatesFound);
-                updateButton.Visibility = Visibility.Collapsed;
-                UpdateAvailableText.Visibility = Visibility.Hidden;
-            }
-        }
-
-        /// <summary>
-        /// When the window is loaded, the update checker is run and DiscordRPC is set
-        /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="e"></param>
-        private async void Window_Loaded(object sender, RoutedEventArgs e)
-        {
-            bool fixNeeded = false;
             if (!Lazydata.ParrotData.FirstTimeSetupComplete)
             {
-                // Show first-time setup wizard
-                var setupWizard = new SetupWizard(contentControl, _library);
-                contentControl.Content = setupWizard;
-                return; // Skip the rest of the initialization for now
+                Lazydata.ParrotData.FirstTimeSetupComplete = true;
+                JoystickHelper.Serialize();
             }
 
-#if DEBUG
-            // DEBUG MODE: Set this to true to test the changelog feature
-            bool TEST_CHANGELOG_VIEW = false;
-            
-            if (TEST_CHANGELOG_VIEW)
-            {
-                CreateTestChangelogData();
-            }
-#endif
-
-            // Check if we just completed an update and should show changelogs
-            // File is now in root directory (not cache) so it survives cache folder deletion
-            if (File.Exists(".lastupdate"))
-            {
-                try
-                {
-                    await ShowUpdateChangelogs();
-                    return; // Show changelogs first, then continue normal initialization
-                }
-                catch (Exception ex)
-                {
-                    Debug.WriteLine($"Failed to show update changelogs: {ex.Message}");
-                    // Continue with normal initialization if changelog fails
-                }
-            }
-
-            //Metadata Fix
             if (!Directory.Exists(".\\Metadata"))
             {
                 Directory.CreateDirectory(".\\Metadata");
-                if (Directory.Exists(".\\Metadata"))
-                {
-                    UpdaterComponent tempComponent = new UpdaterComponent
-                    {
-                        name = "TeknoParrotUI",
-                        location = Assembly.GetExecutingAssembly().Location
-                    };
-                    tempComponent._localVersion = "unknown";
-                    await CheckGithub(tempComponent);
-                    if (updates.Count > 0)
-                    {
-                        Application.Current.Windows.OfType<MainWindow>().Single().ShowMessage(TeknoParrotUi.Properties.Resources.MainMandatoryTeknoParrotUIUpdate);
-                        _updater = new UpdaterDialog(updates, contentControl, _library);
-                        contentControl.Content = _updater;
-                    }
-                }
-                else
+                if (!Directory.Exists(".\\Metadata"))
                 {
                     throw new Exception(TeknoParrotUi.Properties.Resources.MainUnableToCreateMetadataFolder);
                 }
-            }
-            if (!fixNeeded)
-            {
-                //CHECK IF I LEFT DEBUG SET WRONG!!
-#if DEBUG
-                //checkForUpdates(false, false);
-#elif !DEBUG
-                checkForUpdates(false, false);
-#endif
             }
 
             if (Lazydata.ParrotData.UseDiscordRPC)
@@ -784,146 +336,6 @@ namespace TeknoParrotUi
                     largeImageKey = "teknoparrot",
                 });
         }
-
-        private async Task ShowUpdateChangelogs()
-        {
-            var lines = File.ReadAllLines(".lastupdate");
-            var updatedComponents = new List<Views.ChangelogView.UpdatedComponentInfo>();
-
-            foreach (var line in lines)
-            {
-                if (string.IsNullOrWhiteSpace(line)) continue;
-                
-                var parts = line.Split('|');
-                if (parts.Length < 2) continue; // Need at least name and version
-
-                var componentName = parts[0];
-                var version = parts[1];
-                string changelogBody = null;
-
-                // Check if changelog is included (3rd part, base64 encoded)
-                if (parts.Length >= 3 && !string.IsNullOrWhiteSpace(parts[2]))
-                {
-                    try
-                    {
-                        byte[] data = Convert.FromBase64String(parts[2]);
-                        changelogBody = Encoding.UTF8.GetString(data);
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.WriteLine($"Failed to decode changelog for {componentName}: {ex.Message}");
-                    }
-                }
-
-                // Find matching component
-                var component = components.FirstOrDefault(c => c.name == componentName);
-                if (component == null) continue;
-
-                // Create release object with the saved changelog
-                GithubRelease release = null;
-                if (!string.IsNullOrWhiteSpace(changelogBody))
-                {
-                    release = new GithubRelease
-                    {
-                        body = changelogBody,
-                        tag_name = version
-                    };
-                }
-
-                updatedComponents.Add(new Views.ChangelogView.UpdatedComponentInfo
-                {
-                    Component = component,
-                    Release = release,
-                    Version = version
-                });
-            }
-
-            if (updatedComponents.Count > 0)
-            {
-                var changelogView = new Views.ChangelogView(updatedComponents, contentControl, _library);
-                contentControl.Content = changelogView;
-            }
-
-            // Delete the update file so we don't show it again
-            try
-            {
-                File.Delete(".lastupdate");
-            }
-            catch
-            {
-                // Ignore if we can't delete
-            }
-        }
-
-#if DEBUG
-        /// <summary>
-        /// Creates a test .lastupdate file for testing the changelog view
-        /// Only available in DEBUG builds
-        /// </summary>
-        private void CreateTestChangelogData()
-        {
-            try
-            {
-                // Create sample changelogs
-                var uiChangelog = "## What's New\r\n\r\n" +
-                    "### New Features\r\n" +
-                    "- Added awesome new changelog view\r\n" +
-                    "- Improved update experience\r\n" +
-                    "- Better subscription integration\r\n\r\n" +
-                    "### Bug Fixes\r\n" +
-                    "- Fixed various issues\r\n" +
-                    "- Improved stability\r\n\r\n" +
-                    "**Enjoy the update!**";
-
-                var parrotChangelog = "## TeknoParrot Update\r\n\r\n" +
-                    "### Improvements\r\n" +
-                    "- Enhanced game compatibility\r\n" +
-                    "- Performance optimizations\r\n" +
-                    "- New game profiles added\r\n\r\n" +
-                    "### Fixes\r\n" +
-                    "- Resolved input issues\r\n" +
-                    "- Fixed memory leaks";
-
-                var openParrotChangelog = "## OpenParrot Changes\r\n\r\n" +
-                    "- Updated core engine\r\n" +
-                    "- Improved compatibility\r\n" +
-                    "- Bug fixes and optimizations";
-
-                // Encode changelogs as base64
-                var uiBase64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(uiChangelog));
-                var parrotBase64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(parrotChangelog));
-                var openParrotBase64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(openParrotChangelog));
-
-                // Create test data with format: ComponentName|Version|Base64Changelog
-                var testData = new StringBuilder();
-                testData.AppendLine($"TeknoParrotUI|1.0.0.0|{uiBase64}");
-                testData.AppendLine($"TeknoParrot|2.0.0.0|{parrotBase64}");
-                testData.AppendLine($"OpenParrotWin32|1.2.3.4|{openParrotBase64}");
-
-                // Save to root directory (not cache) so it survives cache deletion
-                File.WriteAllText(".lastupdate", testData.ToString());
-                Debug.WriteLine("Test changelog data created! Restart the app to see the changelog view.");
-                
-                // Show a message to the user
-                MessageBox.Show(
-                    "Test changelog data has been created!\n\n" +
-                    "The changelog view will appear on next startup.\n" +
-                    "Restart TeknoParrotUI to test the feature.",
-                    "Test Data Created",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Information);
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"Failed to create test changelog data: {ex.Message}");
-                MessageBox.Show(
-                    $"Failed to create test data: {ex.Message}",
-                    "Error",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Error);
-            }
-        }
-#endif
 
         /// <summary>
         /// Loads the AddGame screen
@@ -974,11 +386,6 @@ namespace TeknoParrotUi
         private void BtnMinimize(object sender, RoutedEventArgs e)
         {
             WindowState = WindowState.Minimized;
-        }
-
-        private void Button_Click_1(object sender, RoutedEventArgs e)
-        {
-            contentControl.Content = _updater;
         }
 
         private void BtnDebug(object sender, RoutedEventArgs e)

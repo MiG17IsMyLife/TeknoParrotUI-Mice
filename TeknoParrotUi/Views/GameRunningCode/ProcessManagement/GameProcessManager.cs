@@ -5,16 +5,16 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Web.UI.WebControls;
 using System.Windows;
-using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using TeknoParrotUi.Common;
 using TeknoParrotUi.Helpers;
+using DiDirectInput = SharpDX.DirectInput.DirectInput;
+using JoystickOffset = SharpDX.DirectInput.JoystickOffset;
 
 namespace TeknoParrotUi.Views.GameRunningCode.ProcessManagement
 {
@@ -35,6 +35,8 @@ namespace TeknoParrotUi.Views.GameRunningCode.ProcessManagement
         static extern IntPtr GetConsoleWindow();
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool AttachConsole(uint dwProcessId);
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int vKey);
         private const int SW_SHOWMINIMIZED = 2;
         private const int SW_MINIMIZE = 6;
 
@@ -46,12 +48,18 @@ namespace TeknoParrotUi.Views.GameRunningCode.ProcessManagement
         private readonly bool _secondExeFirst;
         private readonly string _secondExeArguments;
         private readonly bool _isTest;
-        private readonly bool _forceQuit;
         private readonly Library _library;
+        private bool _exitHotkeyWasPressed;
+        private bool _exitHotkeyQuitRequested;
+
+        private const string GenericLinuxLoaderKeychipSerial = "AAJE-01A99999999";
+        private const string InitialD4ExportKeychipSerial = "AAGX-01A99999999";
+        private const int DirectInputButtonBaseOffset = 48;
+        private const int DirectInputButtonCount = 128;
 
 
         public GameProcessManager(GameRunning gameRunning, GameProfile gameProfile, string gameLocation, string gameLocation2,
-            bool twoExes, bool secondExeFirst, string secondExeArguments, bool isTest, ref bool forceQuit, Library library)
+            bool twoExes, bool secondExeFirst, string secondExeArguments, bool isTest, Library library)
         {
             _gameRunning = gameRunning;
             _gameProfile = gameProfile;
@@ -61,8 +69,1940 @@ namespace TeknoParrotUi.Views.GameRunningCode.ProcessManagement
             _secondExeFirst = secondExeFirst;
             _secondExeArguments = secondExeArguments;
             _isTest = isTest;
-            _forceQuit = forceQuit;
             _library = library;
+        }
+
+        private bool IsInitialD4ExportProfile()
+        {
+            var profileName = _gameProfile?.ProfileName;
+
+            if (string.IsNullOrWhiteSpace(profileName) && !string.IsNullOrWhiteSpace(_gameProfile?.FileName))
+                profileName = Path.GetFileNameWithoutExtension(_gameProfile.FileName);
+
+            return string.Equals(profileName, "ID4Exp", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static int ParseVirtualKey(string value, int fallback)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return fallback;
+
+            var text = value.Trim();
+            if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+                text = text.Substring(2);
+
+            return int.TryParse(text, System.Globalization.NumberStyles.HexNumber, null, out var key)
+                ? key
+                : fallback;
+        }
+
+        private bool IsExitHotkeyPressed()
+        {
+            var exitKey = ParseVirtualKey(Lazydata.ParrotData?.ExitGameKey, 0x1B);
+            if (exitKey <= 0)
+                return false;
+
+            var pressed = (GetAsyncKeyState(exitKey) & 0x8000) != 0;
+            if (!pressed)
+            {
+                _exitHotkeyWasPressed = false;
+                return false;
+            }
+
+            if (_exitHotkeyWasPressed)
+                return false;
+
+            _exitHotkeyWasPressed = true;
+            return true;
+        }
+
+        private bool IsForceQuitRequested()
+        {
+            if (_gameRunning.ForceQuitRequested)
+                return true;
+
+            if (!IsExitHotkeyPressed())
+                return false;
+
+            _exitHotkeyQuitRequested = true;
+            _gameRunning.RequestForceQuit();
+            return true;
+        }
+
+        private void CompleteGameRun(System.Windows.Controls.TextBox textBoxConsole, bool showForceQuitWarning)
+        {
+            textBoxConsole.Dispatcher.Invoke(delegate
+            {
+                _gameRunning.gameRunning.Content = Properties.Resources.GameRunningGameStopped;
+                _gameRunning.progressBar.IsIndeterminate = false;
+
+                var mainWindow = Application.Current.Windows.OfType<MainWindow>().SingleOrDefault();
+                if (mainWindow != null)
+                {
+                    mainWindow.menuButton.IsEnabled = true;
+                    mainWindow.contentControl.Content = _library;
+                }
+
+                if (showForceQuitWarning)
+                    MessageBoxHelper.WarningOK(Properties.Resources.GameRunningCheckTaskMgr);
+            });
+        }
+
+        private static void TryKillProcess(Process process)
+        {
+            try
+            {
+                if (process != null && !process.HasExited)
+                    process.Kill();
+            }
+            catch
+            {
+                // The process may already be exiting or owned by another wrapper.
+            }
+        }
+
+        private sealed class MiceToolsSidecarProcess
+        {
+            public MiceToolsSidecarProcess(Process process, string executablePath)
+            {
+                Process = process;
+                ExecutablePath = executablePath;
+            }
+
+            public Process Process { get; }
+            public string ExecutablePath { get; }
+        }
+
+        private string GetMiceTextValue(string fieldName, string fallback)
+        {
+            var value = _gameProfile.ConfigValues?.FirstOrDefault(x => x.FieldName == fieldName)?.FieldValue;
+            return string.IsNullOrWhiteSpace(value) ? fallback : value;
+        }
+
+        private string GetMiceTextValue(IEnumerable<string> fieldNames, string fallback)
+        {
+            if (fieldNames == null)
+                return fallback;
+
+            foreach (var fieldName in fieldNames)
+            {
+                var value = _gameProfile.ConfigValues?.FirstOrDefault(x => x.FieldName == fieldName)?.FieldValue;
+                if (!string.IsNullOrWhiteSpace(value))
+                    return value;
+            }
+
+            return fallback;
+        }
+
+        private bool GetMiceBoolValue(string fieldName, bool fallback)
+        {
+            var value = _gameProfile.ConfigValues?.FirstOrDefault(x => x.FieldName == fieldName)?.FieldValue;
+            if (string.IsNullOrWhiteSpace(value))
+                return fallback;
+
+            if (value == "1")
+                return true;
+
+            if (value == "0")
+                return false;
+
+            return bool.TryParse(value, out var parsed) ? parsed : fallback;
+        }
+
+        private int GetMiceIntValue(string fieldName, int fallback)
+        {
+            var value = _gameProfile.ConfigValues?.FirstOrDefault(x => x.FieldName == fieldName)?.FieldValue;
+            if (int.TryParse(value, out var parsed))
+                return parsed;
+
+            if (double.TryParse(value, out var parsedDouble))
+                return (int)Math.Round(parsedDouble);
+
+            return fallback;
+        }
+
+        private int GetMicePlatformValue()
+        {
+            if (_gameProfile.EmulationProfile == EmulationProfile.MiceInitialD)
+                return 1;
+
+            var platform = GetMiceTextValue("Platform", "RingEdge2").Trim();
+
+            if (platform.Equals("RingWide", StringComparison.OrdinalIgnoreCase) || platform == "0")
+                return 0;
+
+            if (platform.Equals("RingEdge", StringComparison.OrdinalIgnoreCase) || platform.Equals("RingEdge1", StringComparison.OrdinalIgnoreCase) || platform == "1")
+                return 1;
+
+            return 2;
+        }
+
+        private bool IsMiceInitialDChineseProfile()
+        {
+            if (_gameProfile.EmulationProfile != EmulationProfile.MiceInitialD)
+                return false;
+
+            return (_gameProfile.ProfileName?.IndexOf("CHN", StringComparison.OrdinalIgnoreCase) >= 0) ||
+                   (_gameProfile.GameNameInternal?.IndexOf("CHN", StringComparison.OrdinalIgnoreCase) >= 0) ||
+                   (_gameProfile.ExecutableName?.IndexOf("SBWV", StringComparison.OrdinalIgnoreCase) >= 0) ||
+                   (_gameProfile.ExecutableName?.IndexOf("SBYY", StringComparison.OrdinalIgnoreCase) >= 0);
+        }
+
+        private int GetMiceRegionValue()
+        {
+            var region = _gameProfile.EmulationProfile == EmulationProfile.MiceInitialD
+                ? GetMiceTextValue(new[] { "Region", "InternalRegion" }, IsMiceInitialDChineseProfile() ? "CHN" : "JPN").Trim()
+                : GetMiceTextValue(new[] { "Region", "InternalRegion" }, "JPN").Trim();
+
+            if (region.Equals("USA", StringComparison.OrdinalIgnoreCase) || region == "2")
+                return 2;
+
+            if (region.Equals("EXP", StringComparison.OrdinalIgnoreCase) || region.Equals("EXPORT", StringComparison.OrdinalIgnoreCase) || region == "4")
+                return 4;
+
+            if (region.Equals("CHN", StringComparison.OrdinalIgnoreCase) || region.Equals("CHINA", StringComparison.OrdinalIgnoreCase) || region == "8")
+                return 8;
+
+            return 1;
+        }
+
+        private string GetMiceInputMode()
+        {
+            var inputApi = GetMiceTextValue("Input API", "XInput");
+            return inputApi.Equals("DirectInput", StringComparison.OrdinalIgnoreCase) ? "dinput" : "xinput";
+        }
+
+        private static string MiceBool(bool value)
+        {
+            return value ? "true" : "false";
+        }
+
+        private static string GetDefaultMiceInitialDPcbSerial(string gameExeName)
+        {
+            if (gameExeName?.IndexOf("SBWV", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "AALE-01A55421530";
+
+            if (gameExeName?.IndexOf("SBYY", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "AALE-01A30305827";
+
+            if (gameExeName?.IndexOf("InitialD6", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "AALE-01A19532341";
+
+            return "MA4W-R4577058800";
+        }
+
+        private static string GetDefaultMiceInitialDKeychipSerial(string gameExeName)
+        {
+            if (gameExeName?.IndexOf("SBWV", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                gameExeName?.IndexOf("SBYY", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "A72E-01A88888888";
+            }
+
+            if (gameExeName?.IndexOf("InitialD6", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "A72E-01A88888888";
+
+            if (gameExeName?.IndexOf("InitialD7", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "MV9B-HY174195000";
+
+            return "A72E-01D89421234";
+        }
+
+        private IEnumerable<JoystickButtons> GetMiceJoystickButtons()
+        {
+            return _gameProfile.JoystickButtons ?? Enumerable.Empty<JoystickButtons>();
+        }
+
+        private JoystickButtons GetMiceJoystickButton(string buttonName, InputMapping inputMapping)
+        {
+            var buttons = GetMiceJoystickButtons();
+            return buttons.FirstOrDefault(x => string.Equals(x.ButtonName, buttonName, StringComparison.OrdinalIgnoreCase)) ??
+                   buttons.FirstOrDefault(x => x.InputMapping == inputMapping);
+        }
+
+        private JoystickButtons GetMiceJoystickAxis(string buttonName, AnalogType analogType, InputMapping inputMapping)
+        {
+            var buttons = GetMiceJoystickButtons();
+            return buttons.FirstOrDefault(x => string.Equals(x.ButtonName, buttonName, StringComparison.OrdinalIgnoreCase)) ??
+                   buttons.FirstOrDefault(x => x.AnalogType == analogType) ??
+                   buttons.FirstOrDefault(x => x.InputMapping == inputMapping);
+        }
+
+        private int GetMiceDirectInputButtonValue(string buttonName, InputMapping inputMapping, int fallback)
+        {
+            var input = GetMiceJoystickButton(buttonName, inputMapping)?.DirectInputButton;
+            if (input == null || input.IsAxis)
+                return fallback;
+
+            var buttonNumber = input.Button - DirectInputButtonBaseOffset + 1;
+            return buttonNumber >= 1 && buttonNumber <= DirectInputButtonCount ? buttonNumber : fallback;
+        }
+
+        private string GetMiceDirectInputAxisValue(string buttonName, AnalogType analogType, InputMapping inputMapping, string fallback)
+        {
+            var axis = GetMiceDirectInputAxisName(GetMiceJoystickAxis(buttonName, analogType, inputMapping)?.DirectInputButton);
+            return string.IsNullOrWhiteSpace(axis) ? fallback : axis;
+        }
+
+        private bool GetMiceDirectInputAxisReverse(string buttonName, AnalogType analogType, InputMapping inputMapping, bool fallback)
+        {
+            var input = GetMiceJoystickAxis(buttonName, analogType, inputMapping)?.DirectInputButton;
+            if (input == null || !input.IsAxis)
+                return fallback;
+
+            return !input.IsAxisMinus;
+        }
+
+        private int GetMiceXInputControllerIndex(params JoystickButtons[] buttons)
+        {
+            var input = buttons
+                .Select(x => x?.XInputButton)
+                .FirstOrDefault(x => x != null);
+
+            if (input == null)
+                return 0;
+
+            return input.XInputIndex >= 0 && input.XInputIndex <= 3 ? input.XInputIndex : 0;
+        }
+
+        private string GetMiceXInputButtonValue(string buttonName, InputMapping inputMapping, string fallback)
+        {
+            return GetMiceXInputControlName(GetMiceJoystickButton(buttonName, inputMapping)?.XInputButton, fallback);
+        }
+
+        private string GetMiceXInputAxisValue(string buttonName, AnalogType analogType, InputMapping inputMapping, string fallback)
+        {
+            return GetMiceXInputControlName(GetMiceJoystickAxis(buttonName, analogType, inputMapping)?.XInputButton, fallback);
+        }
+
+        private int GetLinuxLoaderXInputButtonValue(string buttonName, InputMapping inputMapping, int fallback)
+        {
+            return GetLinuxLoaderXInputButtonMask(GetMiceJoystickButton(buttonName, inputMapping)?.XInputButton, fallback);
+        }
+
+        private string GetLinuxLoaderXInputAxisValue(string buttonName, AnalogType analogType, InputMapping inputMapping, string fallback)
+        {
+            return GetLinuxLoaderXInputAxisName(GetMiceJoystickAxis(buttonName, analogType, inputMapping)?.XInputButton, fallback);
+        }
+
+        private bool GetLinuxLoaderXInputAxisReverse(string buttonName, AnalogType analogType, InputMapping inputMapping, bool fallback)
+        {
+            var input = GetMiceJoystickAxis(buttonName, analogType, inputMapping)?.XInputButton;
+            if (input == null)
+                return fallback;
+
+            return input.IsAxisMinus;
+        }
+
+        private static string GetMiceXInputControlName(XInputButton input, string fallback)
+        {
+            if (input == null)
+                return fallback;
+
+            if (input.IsLeftTrigger)
+                return "LeftTrigger";
+            if (input.IsRightTrigger)
+                return "RightTrigger";
+            if (input.IsLeftThumbX)
+                return "LeftThumbX" + (input.IsAxisMinus ? "-" : "+");
+            if (input.IsLeftThumbY)
+                return "LeftThumbY" + (input.IsAxisMinus ? "-" : "+");
+            if (input.IsRightThumbX)
+                return "RightThumbX" + (input.IsAxisMinus ? "-" : "+");
+            if (input.IsRightThumbY)
+                return "RightThumbY" + (input.IsAxisMinus ? "-" : "+");
+
+            if (!input.IsButton)
+                return fallback;
+
+            switch (unchecked((ushort)input.ButtonCode))
+            {
+                case 0x0001:
+                    return "DPadUp";
+                case 0x0002:
+                    return "DPadDown";
+                case 0x0004:
+                    return "DPadLeft";
+                case 0x0008:
+                    return "DPadRight";
+                case 0x0010:
+                    return "Start";
+                case 0x0020:
+                    return "Back";
+                case 0x0040:
+                    return "LeftThumb";
+                case 0x0080:
+                    return "RightThumb";
+                case 0x0100:
+                    return "LeftShoulder";
+                case 0x0200:
+                    return "RightShoulder";
+                case 0x1000:
+                    return "A";
+                case 0x2000:
+                    return "B";
+                case 0x4000:
+                    return "X";
+                case 0x8000:
+                    return "Y";
+                default:
+                    return fallback;
+            }
+        }
+
+        private static int GetLinuxLoaderXInputButtonMask(XInputButton input, int fallback)
+        {
+            if (input == null || !input.IsButton)
+                return fallback;
+
+            switch (unchecked((ushort)input.ButtonCode))
+            {
+                case 0x0001:
+                    return 1;
+                case 0x0002:
+                    return 2;
+                case 0x0004:
+                    return 4;
+                case 0x0008:
+                    return 8;
+                case 0x0010:
+                    return 16;
+                case 0x0020:
+                    return 32;
+                case 0x0040:
+                    return 64;
+                case 0x0080:
+                    return 128;
+                case 0x0100:
+                    return 256;
+                case 0x0200:
+                    return 512;
+                case 0x1000:
+                    return 4096;
+                case 0x2000:
+                    return 8192;
+                case 0x4000:
+                    return 16384;
+                case 0x8000:
+                    return 32768;
+                default:
+                    return fallback;
+            }
+        }
+
+        private static string GetLinuxLoaderXInputAxisName(XInputButton input, string fallback)
+        {
+            if (input == null)
+                return fallback;
+
+            if (input.IsLeftTrigger)
+                return "LT";
+            if (input.IsRightTrigger)
+                return "RT";
+            if (input.IsLeftThumbX)
+                return "LX";
+            if (input.IsLeftThumbY)
+                return "LY";
+            if (input.IsRightThumbX)
+                return "RX";
+            if (input.IsRightThumbY)
+                return "RY";
+
+            return fallback;
+        }
+
+        private static string GetMiceDirectInputAxisName(JoystickButton input)
+        {
+            if (input == null || !input.IsAxis)
+                return null;
+
+            switch ((JoystickOffset)input.Button)
+            {
+                case JoystickOffset.X:
+                    return "X";
+                case JoystickOffset.Y:
+                    return "Y";
+                case JoystickOffset.Z:
+                    return "Z";
+                case JoystickOffset.RotationX:
+                    return "RX";
+                case JoystickOffset.RotationY:
+                    return "RY";
+                case JoystickOffset.RotationZ:
+                    return "RZ";
+                case JoystickOffset.Sliders0:
+                    return "U";
+                case JoystickOffset.Sliders1:
+                    return "V";
+                default:
+                    return null;
+            }
+        }
+
+        private string GetMiceDirectInputDeviceName(params JoystickButtons[] buttons)
+        {
+            var guid = buttons
+                .Select(x => x?.DirectInputButton?.JoystickGuid ?? Guid.Empty)
+                .FirstOrDefault(x => x != Guid.Empty);
+
+            if (guid == Guid.Empty)
+                return string.Empty;
+
+            try
+            {
+                using (var directInput = new DiDirectInput())
+                {
+                    var device = directInput.GetDevices().FirstOrDefault(x => x.InstanceGuid == guid);
+                    if (device == null)
+                        return string.Empty;
+
+                    return string.IsNullOrWhiteSpace(device.ProductName) ? device.InstanceName : device.ProductName;
+                }
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        private bool GetMiceDirectInputAxisIsMinus(string buttonName, AnalogType analogType, InputMapping inputMapping, bool fallback)
+        {
+            var input = GetMiceJoystickAxis(buttonName, analogType, inputMapping)?.DirectInputButton;
+            if (input == null || !input.IsAxis)
+                return fallback;
+
+            return input.IsAxisMinus;
+        }
+
+        private int GetLinuxLoaderRegionValue()
+        {
+            if (IsInitialD4ExportProfile())
+                return 1;
+
+            var region = GetMiceTextValue(new[] { "Region", "InternalRegion" }, "JPN").Trim();
+
+            if (region.Equals("USA", StringComparison.OrdinalIgnoreCase) || region == "1")
+                return 1;
+
+            if (region.Equals("EXP", StringComparison.OrdinalIgnoreCase) ||
+                region.Equals("EXPORT", StringComparison.OrdinalIgnoreCase) ||
+                region.Equals("CHN", StringComparison.OrdinalIgnoreCase) ||
+                region.Equals("CHINA", StringComparison.OrdinalIgnoreCase) ||
+                region == "2")
+            {
+                return 2;
+            }
+
+            return 0;
+        }
+
+        private int GetLinuxLoaderInputModeValue()
+        {
+            var inputApi = GetMiceTextValue("Input API", "DirectInput");
+            return inputApi.Equals("XInput", StringComparison.OrdinalIgnoreCase) ? 1 : 2;
+        }
+
+        private string GetLinuxLoaderKeychipSerialValue()
+        {
+            var keychip = GetMiceTextValue(
+                new[] { "keychip_serial", "KeychipSerial" },
+                IsInitialD4ExportProfile() ? InitialD4ExportKeychipSerial : GenericLinuxLoaderKeychipSerial);
+
+            if (IsInitialD4ExportProfile() && string.Equals(keychip, GenericLinuxLoaderKeychipSerial, StringComparison.OrdinalIgnoreCase))
+                return InitialD4ExportKeychipSerial;
+
+            return keychip;
+        }
+
+        private static void AppendMiceToolsSidecarOutput(System.Windows.Controls.TextBox textBoxConsole, string processLabel, string data)
+        {
+            if (string.IsNullOrEmpty(data))
+                return;
+
+            Console.WriteLine($"[{processLabel}] {data}");
+
+            try
+            {
+                textBoxConsole?.Dispatcher.Invoke(
+                    () => textBoxConsole.AppendText($"\n[{processLabel}] {data}"),
+                    DispatcherPriority.Background);
+            }
+            catch
+            {
+                Console.WriteLine($"Ignoring {processLabel} console dispatcher exception.");
+            }
+        }
+
+        private MiceToolsSidecarProcess StartMiceToolsSidecarProcess(string loaderExe, string gameDir, string executableName, string extraArguments, string processLabel, System.Windows.Controls.TextBox textBoxConsole)
+        {
+            if (string.IsNullOrWhiteSpace(executableName))
+                return null;
+
+            var executablePath = Path.IsPathRooted(executableName)
+                ? executableName
+                : Path.Combine(gameDir, executableName);
+
+            if (!File.Exists(executablePath))
+            {
+                AppendMiceToolsSidecarOutput(textBoxConsole, processLabel, $"MiceTools {processLabel} not found: {executablePath}");
+                return null;
+            }
+
+            var loaderPath = Path.GetFullPath(loaderExe);
+            var executableArgument = Path.IsPathRooted(executableName) ? executablePath : executableName;
+            var arguments = new List<string>
+            {
+                "-b",
+                $"\"{executableArgument}\""
+            };
+
+            if (!string.IsNullOrWhiteSpace(extraArguments))
+                arguments.Add(extraArguments);
+
+            var startInfo = new ProcessStartInfo(loaderPath, string.Join(" ", arguments))
+            {
+                UseShellExecute = false,
+                WorkingDirectory = gameDir,
+                CreateNoWindow = false,
+                WindowStyle = ProcessWindowStyle.Normal
+            };
+
+            try
+            {
+                var process = new Process
+                {
+                    StartInfo = startInfo,
+                    EnableRaisingEvents = true
+                };
+
+                process.Start();
+
+                AppendMiceToolsSidecarOutput(textBoxConsole, processLabel, $"Started MiceTools {processLabel}: {executableArgument}");
+                Thread.Sleep(500);
+                return new MiceToolsSidecarProcess(process, executablePath);
+            }
+            catch (Exception ex)
+            {
+                AppendMiceToolsSidecarOutput(textBoxConsole, processLabel, $"Failed to start MiceTools {processLabel}: {ex.Message}");
+                return null;
+            }
+        }
+
+        private string GetMiceToolsServerBoxExecutableName(string gameDir)
+        {
+            if (string.IsNullOrWhiteSpace(_gameLocation2))
+                return string.Empty;
+
+            var serverBoxPath = Path.IsPathRooted(_gameLocation2)
+                ? _gameLocation2
+                : Path.Combine(gameDir, _gameLocation2);
+
+            if (!File.Exists(serverBoxPath))
+            {
+                Console.WriteLine($"Selected ServerBox executable not found: {serverBoxPath}");
+                return string.Empty;
+            }
+
+            var fullGameDir = Path.GetFullPath(gameDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var serverBoxDir = Path.GetFullPath(Path.GetDirectoryName(serverBoxPath) ?? string.Empty)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+            return string.Equals(fullGameDir, serverBoxDir, StringComparison.OrdinalIgnoreCase)
+                ? Path.GetFileName(serverBoxPath)
+                : serverBoxPath;
+        }
+
+        private List<MiceToolsSidecarProcess> StartMiceToolsInitialDSidecarProcesses(string loaderExe, string gameDir, bool launchServerBox, System.Windows.Controls.TextBox textBoxConsole)
+        {
+            var processes = new List<MiceToolsSidecarProcess>();
+
+            var picoProcess = StartMiceToolsSidecarProcess(loaderExe, gameDir, "picodaemon.exe", "-p", "picodaemon", textBoxConsole);
+            if (picoProcess != null)
+                processes.Add(picoProcess);
+
+            if (launchServerBox)
+            {
+                var serverBoxExe = GetMiceToolsServerBoxExecutableName(gameDir);
+                var serverBoxProcess = StartMiceToolsSidecarProcess(
+                    loaderExe,
+                    gameDir,
+                    serverBoxExe,
+                    string.Empty,
+                    "ServerBox",
+                    textBoxConsole);
+
+                if (serverBoxProcess != null)
+                    processes.Add(serverBoxProcess);
+            }
+
+            return processes;
+        }
+
+        private bool IsLinuxLoaderInitialD45Profile()
+        {
+            if (_gameProfile.EmulatorType != EmulatorType.LinuxLoader)
+                return false;
+
+            if (string.Equals(_gameProfile.ProfileName, "ID4", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(_gameProfile.ProfileName, "ID4Kai", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(_gameProfile.ProfileName, "ID5", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(_gameProfile.ProfileName, "ID5EXP20", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            var gameElf = Path.GetFileName(_gameLocation);
+            return string.Equals(gameElf, "id4.elf", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(gameElf, "id5.elf", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void WarnLinuxLoaderPicodaemonMissing(string picodaemonPath)
+        {
+            if (!IsLinuxLoaderInitialD45Profile())
+                return;
+
+            try
+            {
+                Application.Current.Dispatcher.Invoke(() =>
+                    MessageBoxHelper.WarningOK(
+                        "picodaemon.exe was not found in the LinuxLoader folder.\n\n" +
+                        "Card reader support will be unavailable for Initial D 4/4 Kai/5.\n\n" +
+                        $"Place picodaemon.exe here:\n{picodaemonPath}"));
+            }
+            catch
+            {
+                // The warning is advisory; do not block game launch if the UI is already closing.
+            }
+        }
+
+        private void WriteLinuxLoaderPicodaemonMiceConfig(string gameDir, string miceDllPath)
+        {
+            var miceDir = Path.Combine(gameDir, "mice");
+            Directory.CreateDirectory(miceDir);
+
+            var updates = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["mice"] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["log_level"] = "4",
+                    ["log_to_file"] = "true",
+                    ["log_file"] = "log.txt",
+                    ["apply_patches"] = "false",
+                    ["patches_file"] = "patches.index",
+                    ["original"] = string.Empty,
+                    ["patch"] = string.Empty,
+                    ["extend"] = string.Empty,
+                    ["extend2"] = string.Empty
+                },
+                ["launcher"] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["game_binary"] = "picodaemon.exe",
+                    ["wait_for_debugger"] = "false",
+                    ["startup_delay"] = "0",
+                    ["mice_dll"] = miceDllPath,
+                    ["inject"] = string.Empty
+                },
+                ["hooks"] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["logging"] = "true",
+                    ["gui"] = "true",
+                    ["setupapi"] = "true",
+                    ["commio"] = "true",
+                    ["io"] = "true",
+                    ["processes"] = "true",
+                    ["network"] = "true",
+                    ["time"] = "true",
+                    ["registry"] = "true",
+                    ["drives"] = "true",
+                    ["system"] = "true",
+                    ["dinput"] = "false"
+                },
+                ["devices"] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["do_auto"] = "false",
+                    ["com1"] = string.Empty,
+                    ["com2"] = "pico_dev",
+                    ["com3"] = string.Empty,
+                    ["com5"] = string.Empty,
+                    ["com6"] = string.Empty,
+                    ["com7"] = string.Empty,
+                    ["com8"] = string.Empty,
+                    ["add_idlers"] = "false"
+                }
+            };
+
+            WriteMiceToolsIniFile(Path.Combine(miceDir, "config.ini"), BuildMiceToolsIniContent(updates), updates);
+
+            var testButton = GetMiceJoystickButton("Test", InputMapping.Test);
+            var serviceButton = GetMiceJoystickButton("Service", InputMapping.Service1);
+            var coinButton = GetMiceJoystickButton("Coin", InputMapping.Coin1);
+            var cardInsertButton = GetMiceJoystickButton("Card Insert", InputMapping.Card1);
+            var startButton = GetMiceJoystickButton("Start", InputMapping.P1ButtonStart);
+            var viewChangeButton = GetMiceJoystickButton("View Change", InputMapping.P1Button1);
+            var buttonsDeviceName = GetMiceDirectInputDeviceName(cardInsertButton);
+            if (string.IsNullOrWhiteSpace(buttonsDeviceName))
+                buttonsDeviceName = GetMiceDirectInputDeviceName(startButton, serviceButton, testButton, coinButton, viewChangeButton);
+
+            var xinputControllerIndex = GetMiceXInputControllerIndex(cardInsertButton, testButton, serviceButton, coinButton, startButton, viewChangeButton);
+            var idasUpdates = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                {
+                    "CardReader", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "cardfile", GetMiceTextValue("CardFile", "InidCrd.bin") },
+                        { "insert_key", "73" },
+                        { "auto_insert", MiceBool(GetMiceBoolValue("Auto Card Insert", false)) }
+                    }
+                },
+                {
+                    "io3", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "test", "112" },
+                        { "service", "113" },
+                        { "coin", "114" },
+                        { "mode", GetMiceInputMode() },
+                        { "restrict_", "128" }
+                    }
+                },
+                {
+                    "xinput", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "controllerIndex", xinputControllerIndex.ToString() },
+                        { "test", GetMiceXInputButtonValue("Test", InputMapping.Test, string.Empty) },
+                        { "service", GetMiceXInputButtonValue("Service", InputMapping.Service1, string.Empty) },
+                        { "coin", GetMiceXInputButtonValue("Coin", InputMapping.Coin1, string.Empty) },
+                        { "cardInsert", GetMiceXInputButtonValue("Card Insert", InputMapping.Card1, string.Empty) }
+                    }
+                },
+                {
+                    "dinput", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "deviceName", buttonsDeviceName },
+                        { "buttonsName", buttonsDeviceName },
+                        { "test", GetMiceDirectInputButtonValue("Test", InputMapping.Test, 0).ToString() },
+                        { "service", GetMiceDirectInputButtonValue("Service", InputMapping.Service1, 0).ToString() },
+                        { "coin", GetMiceDirectInputButtonValue("Coin", InputMapping.Coin1, 0).ToString() },
+                        { "cardInsert", GetMiceDirectInputButtonValue("Card Insert", InputMapping.Card1, 0).ToString() }
+                    }
+                }
+            };
+
+            WriteMiceToolsIniFile(Path.Combine(miceDir, "idas.ini"), BuildMiceToolsIniContent(idasUpdates), idasUpdates);
+        }
+
+        private bool PrepareLinuxLoaderPicodaemonExecutable(string linuxLoaderPicodaemonPath, string gameDir, System.Windows.Controls.TextBox textBoxConsole)
+        {
+            var gamePicodaemonPath = Path.Combine(gameDir, "picodaemon.exe");
+            if (File.Exists(gamePicodaemonPath))
+                return true;
+
+            if (!File.Exists(linuxLoaderPicodaemonPath))
+            {
+                AppendMiceToolsSidecarOutput(textBoxConsole, "picodaemon", $"LinuxLoader picodaemon not found: {linuxLoaderPicodaemonPath}");
+                WarnLinuxLoaderPicodaemonMissing(linuxLoaderPicodaemonPath);
+                return false;
+            }
+
+            try
+            {
+                File.Copy(linuxLoaderPicodaemonPath, gamePicodaemonPath, false);
+                AppendMiceToolsSidecarOutput(textBoxConsole, "picodaemon", $"Copied picodaemon to game folder: {gamePicodaemonPath}");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AppendMiceToolsSidecarOutput(textBoxConsole, "picodaemon", $"Failed to copy picodaemon to game folder: {ex.Message}");
+                return false;
+            }
+        }
+
+        private MiceToolsSidecarProcess StartLinuxLoaderPicodaemonProcess(string loaderExe, string gameDir, System.Windows.Controls.TextBox textBoxConsole)
+        {
+            if (!IsLinuxLoaderInitialD45Profile())
+                return null;
+
+            var linuxLoaderPath = Path.GetFullPath(loaderExe);
+            var linuxLoaderDir = Path.GetDirectoryName(linuxLoaderPath);
+            if (string.IsNullOrWhiteSpace(linuxLoaderDir))
+                return null;
+
+            var miceExe = Path.Combine(linuxLoaderDir, "mice.exe");
+            var miceDll = Path.Combine(linuxLoaderDir, "mice.dll");
+            var picodaemonExe = Path.Combine(linuxLoaderDir, "picodaemon.exe");
+
+            if (!File.Exists(miceExe))
+            {
+                AppendMiceToolsSidecarOutput(textBoxConsole, "picodaemon", $"LinuxLoader MiceTools loader not found: {miceExe}");
+                return null;
+            }
+
+            if (!File.Exists(miceDll))
+            {
+                AppendMiceToolsSidecarOutput(textBoxConsole, "picodaemon", $"LinuxLoader MiceTools DLL not found: {miceDll}");
+                return null;
+            }
+
+            if (!PrepareLinuxLoaderPicodaemonExecutable(picodaemonExe, gameDir, textBoxConsole))
+                return null;
+
+            try
+            {
+                WriteLinuxLoaderPicodaemonMiceConfig(gameDir, miceDll);
+            }
+            catch (Exception ex)
+            {
+                AppendMiceToolsSidecarOutput(textBoxConsole, "picodaemon", $"Failed to write LinuxLoader MiceTools config: {ex.Message}");
+                return null;
+            }
+
+            return StartMiceToolsSidecarProcess(miceExe, gameDir, "picodaemon.exe", "-p", "picodaemon", textBoxConsole);
+        }
+
+        private MiceToolsSidecarProcess StartLinuxLoaderServerBoxProcess(string loaderExe, System.Windows.Controls.TextBox textBoxConsole)
+        {
+            if (string.IsNullOrWhiteSpace(_gameLocation2))
+                return null;
+
+            var serverBoxPath = Path.GetFullPath(_gameLocation2);
+            if (!File.Exists(serverBoxPath))
+            {
+                AppendMiceToolsSidecarOutput(textBoxConsole, "ServerBox", $"LinuxLoader ServerBox not found: {serverBoxPath}");
+                return null;
+            }
+
+            var serverBoxDir = Path.GetDirectoryName(serverBoxPath);
+            if (string.IsNullOrWhiteSpace(serverBoxDir))
+                return null;
+
+            WriteLinuxLoaderConfigFile(serverBoxDir);
+
+            var startInfo = new ProcessStartInfo(Path.GetFullPath(loaderExe), $"-b \"{Path.GetFileName(serverBoxPath)}\"")
+            {
+                UseShellExecute = false,
+                WorkingDirectory = serverBoxDir,
+                CreateNoWindow = false,
+                WindowStyle = ProcessWindowStyle.Normal
+            };
+
+            try
+            {
+                var process = new Process
+                {
+                    StartInfo = startInfo,
+                    EnableRaisingEvents = true
+                };
+
+                process.Start();
+                AppendMiceToolsSidecarOutput(textBoxConsole, "ServerBox", $"Started LinuxLoader ServerBox: {serverBoxPath}");
+                Thread.Sleep(1000);
+                return new MiceToolsSidecarProcess(process, Path.GetFullPath(loaderExe));
+            }
+            catch (Exception ex)
+            {
+                AppendMiceToolsSidecarOutput(textBoxConsole, "ServerBox", $"Failed to start LinuxLoader ServerBox: {ex.Message}");
+                return null;
+            }
+        }
+
+        private static string PrepareMiceToolsBinaries(string loaderExe, string gameDir)
+        {
+            var sourceExe = Path.GetFullPath(loaderExe);
+            var sourceDir = Path.GetDirectoryName(sourceExe);
+            var targetExe = Path.Combine(gameDir, "mice.exe");
+
+            if (string.IsNullOrWhiteSpace(sourceDir))
+                return File.Exists(targetExe) ? targetExe : sourceExe;
+
+            CopyMiceToolsBinary(Path.Combine(sourceDir, "mice.exe"), targetExe);
+            CopyMiceToolsBinary(Path.Combine(sourceDir, "mice.dll"), Path.Combine(gameDir, "mice.dll"));
+
+            return File.Exists(targetExe) ? targetExe : sourceExe;
+        }
+
+        private static void CopyMiceToolsBinary(string sourcePath, string targetPath)
+        {
+            if (!File.Exists(sourcePath))
+                return;
+
+            if (string.Equals(Path.GetFullPath(sourcePath), Path.GetFullPath(targetPath), StringComparison.OrdinalIgnoreCase))
+                return;
+
+            if (File.Exists(targetPath) && File.GetLastWriteTimeUtc(sourcePath) <= File.GetLastWriteTimeUtc(targetPath))
+                return;
+
+            File.Copy(sourcePath, targetPath, true);
+        }
+
+        private static void StopMiceToolsSidecarProcesses(IEnumerable<MiceToolsSidecarProcess> processes)
+        {
+            foreach (var sidecar in processes)
+            {
+                if (sidecar == null)
+                    continue;
+
+                try
+                {
+                    TryKillProcess(sidecar.Process);
+                    TryKillMiceToolsTargetProcess(sidecar.ExecutablePath);
+                }
+                catch
+                {
+                    // Sidecar cleanup is best-effort; the main game has already exited.
+                }
+                finally
+                {
+                    sidecar.Process?.Dispose();
+                }
+            }
+        }
+
+        private static void TryKillMiceToolsTargetProcess(string executablePath)
+        {
+            if (string.IsNullOrWhiteSpace(executablePath))
+                return;
+
+            var processName = Path.GetFileNameWithoutExtension(executablePath);
+            if (string.IsNullOrWhiteSpace(processName))
+                return;
+
+            var fullExecutablePath = Path.GetFullPath(executablePath);
+            foreach (var process in Process.GetProcessesByName(processName))
+            {
+                try
+                {
+                    try
+                    {
+                        var runningPath = process.MainModule?.FileName;
+                        if (!string.IsNullOrWhiteSpace(runningPath) &&
+                            !string.Equals(Path.GetFullPath(runningPath), fullExecutablePath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                    }
+                    catch
+                    {
+                        // Fall back to image-name cleanup, matching the launch.bat taskkill behavior.
+                    }
+
+                    TryKillProcess(process);
+                }
+                finally
+                {
+                    process.Dispose();
+                }
+            }
+        }
+
+        private bool ShouldRunGenericSecondExecutable()
+        {
+            return _twoExes &&
+                   _gameProfile.EmulatorType != EmulatorType.MiceTools &&
+                   _gameProfile.EmulatorType != EmulatorType.LinuxLoader;
+        }
+
+        private static void WriteMiceToolsIniFile(string filePath, string fallbackContent, Dictionary<string, Dictionary<string, string>> updates)
+        {
+            var content = File.Exists(filePath) ? File.ReadAllText(filePath) : fallbackContent;
+            File.WriteAllText(filePath, UpdateMiceToolsIniContent(content, updates));
+        }
+
+        private static string BuildMiceToolsIniContent(Dictionary<string, Dictionary<string, string>> sections)
+        {
+            var content = new StringBuilder();
+            foreach (var section in sections)
+            {
+                if (content.Length > 0)
+                    content.AppendLine();
+
+                content.AppendLine($"[{section.Key}]");
+                foreach (var value in section.Value)
+                    content.AppendLine($"{value.Key} = {value.Value}");
+            }
+
+            return content.ToString();
+        }
+
+        private static void RemoveMiceToolsIniValue(string filePath, string sectionName, string keyName)
+        {
+            if (!File.Exists(filePath))
+                return;
+
+            var content = File.ReadAllText(filePath);
+            var newLine = content.Contains("\r\n") ? "\r\n" : "\n";
+            var lines = content.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n').ToList();
+            var endsWithNewLine = lines.Count > 0 && lines[lines.Count - 1] == string.Empty;
+            if (endsWithNewLine)
+                lines.RemoveAt(lines.Count - 1);
+
+            var inSection = false;
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var sectionMatch = Regex.Match(lines[i], @"^\s*\[(?<section>[^\]]+)\]\s*$");
+                if (sectionMatch.Success)
+                {
+                    inSection = string.Equals(sectionMatch.Groups["section"].Value, sectionName, StringComparison.OrdinalIgnoreCase);
+                    continue;
+                }
+
+                if (!inSection)
+                    continue;
+
+                var keyMatch = Regex.Match(lines[i], @"^\s*(?<key>[^#;\[\]=][^=]*?)\s*=");
+                if (!keyMatch.Success)
+                    continue;
+
+                if (!string.Equals(keyMatch.Groups["key"].Value.Trim(), keyName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                lines.RemoveAt(i);
+                i--;
+            }
+
+            File.WriteAllText(filePath, string.Join(newLine, lines) + newLine);
+        }
+
+        private static string UpdateMiceToolsIniContent(string content, Dictionary<string, Dictionary<string, string>> updates)
+        {
+            var newLine = content.Contains("\r\n") ? "\r\n" : "\n";
+            var lines = content.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n').ToList();
+            var endsWithNewLine = lines.Count > 0 && lines[lines.Count - 1] == string.Empty;
+            if (endsWithNewLine)
+                lines.RemoveAt(lines.Count - 1);
+
+            foreach (var section in updates)
+            {
+                UpsertMiceToolsIniSection(lines, section.Key, section.Value);
+            }
+
+            var result = string.Join(newLine, lines);
+            return result + newLine;
+        }
+
+        private static void UpsertMiceToolsIniSection(List<string> lines, string sectionName, Dictionary<string, string> values)
+        {
+            var sectionStart = -1;
+            var sectionEnd = lines.Count;
+
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var match = Regex.Match(lines[i], @"^\s*\[(?<section>[^\]]+)\]\s*$");
+                if (!match.Success)
+                    continue;
+
+                if (sectionStart >= 0)
+                {
+                    sectionEnd = i;
+                    break;
+                }
+
+                if (string.Equals(match.Groups["section"].Value, sectionName, StringComparison.OrdinalIgnoreCase))
+                {
+                    sectionStart = i;
+                }
+            }
+
+            if (sectionStart < 0)
+            {
+                if (lines.Count > 0 && !string.IsNullOrWhiteSpace(lines[lines.Count - 1]))
+                    lines.Add(string.Empty);
+
+                lines.Add($"[{sectionName}]");
+                foreach (var value in values)
+                    lines.Add($"{value.Key} = {value.Value}");
+                return;
+            }
+
+            var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (var i = sectionStart + 1; i < sectionEnd; i++)
+            {
+                var match = Regex.Match(lines[i], @"^(?<prefix>\s*)(?<key>[^#;\[\]=][^=]*?)(?<separator>\s*=\s*)(?<value>.*)$");
+                if (!match.Success)
+                    continue;
+
+                var key = match.Groups["key"].Value.Trim();
+                if (!values.TryGetValue(key, out var newValue))
+                    continue;
+
+                lines[i] = $"{match.Groups["prefix"].Value}{key}{match.Groups["separator"].Value}{newValue}";
+                written.Add(key);
+            }
+
+            var insertAt = sectionEnd;
+            foreach (var value in values)
+            {
+                if (written.Contains(value.Key))
+                    continue;
+
+                lines.Insert(insertAt, $"{value.Key} = {value.Value}");
+                insertAt++;
+            }
+        }
+
+        private static void DeleteLegacyMiceToolsConfigFile(string filePath)
+        {
+            if (!File.Exists(filePath))
+                return;
+
+            try
+            {
+                var content = File.ReadAllText(filePath);
+                if (content.Contains("[mice]") || content.Contains("[CardReader]") || content.Contains("[io3]"))
+                    File.Delete(filePath);
+            }
+            catch
+            {
+                // Stale root configs are non-fatal; MiceTools reads the files under the mice folder.
+            }
+        }
+
+        private void WriteMiceToolsConfigFiles(string gameDir, string gameExeName, bool windowed)
+        {
+            var miceDir = Path.Combine(gameDir, "mice");
+            Directory.CreateDirectory(miceDir);
+
+            var width = GetMiceIntValue("ResolutionWidth", 1360);
+            var height = GetMiceIntValue("ResolutionHeight", 768);
+            var logLevel = GetMiceIntValue("LogLevel", 4);
+            var logToFile = GetMiceBoolValue("LogToFile", true);
+            var freePlay = GetMiceBoolValue("FreePlay", true);
+            var inputMode = GetMiceInputMode();
+            var regionValue = GetMiceRegionValue();
+            var useChineseNetworkDefaults = _gameProfile.EmulationProfile == EmulationProfile.MiceInitialD && regionValue == 8;
+
+            var pcbSerial = GetMiceTextValue(new[] { "pcb_serial", "PcbSerial" }, GetDefaultMiceInitialDPcbSerial(gameExeName));
+            var keychipSerial = GetMiceTextValue(new[] { "keychip_serial", "KeychipSerial" }, GetDefaultMiceInitialDKeychipSerial(gameExeName));
+            var naominetJp = GetMiceTextValue(new[] { "naominet_jp", "NaominetJP" }, useChineseNetworkDefaults ? "192.168.1.11" : "134.65.56.170");
+            var ibNaominetJp = GetMiceTextValue("ib_naominet_jp", useChineseNetworkDefaults ? naominetJp : "127.0.0.1");
+            var aimeNaominetJp = GetMiceTextValue("aime_naominet_jp", useChineseNetworkDefaults ? naominetJp : "134.65.56.170");
+
+            var testButton = GetMiceJoystickButton("Test", InputMapping.Test);
+            var serviceButton = GetMiceJoystickButton("Service", InputMapping.Service1);
+            var coinButton = GetMiceJoystickButton("Coin", InputMapping.Coin1);
+            var cardInsertButton = GetMiceJoystickButton("Card Insert", InputMapping.Card1);
+            var startButton = GetMiceJoystickButton("Start", InputMapping.P1ButtonStart);
+            var viewChangeButton = GetMiceJoystickButton("View Change", InputMapping.P1Button1);
+            var menuUpButton = GetMiceJoystickButton("Menu Up", InputMapping.P1ButtonUp);
+            var menuDownButton = GetMiceJoystickButton("Menu Down", InputMapping.P1ButtonDown);
+            var menuLeftButton = GetMiceJoystickButton("Menu Left", InputMapping.P1ButtonLeft);
+            var menuRightButton = GetMiceJoystickButton("Menu Right", InputMapping.P1ButtonRight);
+            var shiftDownButton = GetMiceJoystickButton("Shift Down", InputMapping.P2ButtonDown);
+            var shiftUpButton = GetMiceJoystickButton("Shift Up", InputMapping.P2ButtonUp);
+            var wheelAxis = GetMiceJoystickAxis("Wheel Axis", AnalogType.Wheel, InputMapping.Analog0);
+            var gasAxis = GetMiceJoystickAxis("Gas", AnalogType.Gas, InputMapping.Analog2);
+            var brakeAxis = GetMiceJoystickAxis("Brake", AnalogType.Brake, InputMapping.Analog4);
+            var wheelDeviceName = GetMiceDirectInputDeviceName(wheelAxis);
+            if (string.IsNullOrWhiteSpace(wheelDeviceName))
+                wheelDeviceName = GetMiceDirectInputDeviceName(startButton, viewChangeButton, menuUpButton, menuDownButton, menuLeftButton, menuRightButton, testButton, serviceButton, coinButton, cardInsertButton, shiftDownButton, shiftUpButton);
+
+            var buttonsDeviceName = GetMiceDirectInputDeviceName(startButton, serviceButton, testButton, coinButton, cardInsertButton, viewChangeButton, menuUpButton, menuDownButton, menuLeftButton, menuRightButton);
+            if (string.Equals(buttonsDeviceName, wheelDeviceName, StringComparison.OrdinalIgnoreCase))
+                buttonsDeviceName = string.Empty;
+
+            var pedalsDeviceName = GetMiceDirectInputDeviceName(gasAxis, brakeAxis);
+            if (string.Equals(pedalsDeviceName, wheelDeviceName, StringComparison.OrdinalIgnoreCase))
+                pedalsDeviceName = string.Empty;
+
+            var shifterDeviceName = GetMiceDirectInputDeviceName(shiftDownButton, shiftUpButton);
+            if (string.Equals(shifterDeviceName, wheelDeviceName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(shifterDeviceName, pedalsDeviceName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(shifterDeviceName, buttonsDeviceName, StringComparison.OrdinalIgnoreCase))
+            {
+                shifterDeviceName = string.Empty;
+            }
+
+            var xinputControllerIndex = GetMiceXInputControllerIndex(wheelAxis, gasAxis, brakeAxis, startButton, viewChangeButton,
+                menuUpButton, menuDownButton, menuLeftButton, menuRightButton, testButton, serviceButton, coinButton, cardInsertButton, shiftDownButton, shiftUpButton);
+            var xinputWheelAxis = GetMiceXInputAxisValue("Wheel Axis", AnalogType.Wheel, InputMapping.Analog0, string.Empty);
+            var xinputAccelAxis = GetMiceXInputAxisValue("Gas", AnalogType.Gas, InputMapping.Analog2, string.Empty);
+            var xinputBrakeAxis = GetMiceXInputAxisValue("Brake", AnalogType.Brake, InputMapping.Analog4, string.Empty);
+
+            var configUpdates = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                {
+                    "mice", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "log_level", logLevel.ToString() },
+                        { "log_to_file", MiceBool(logToFile) },
+                        { "log_file", "log.txt" },
+                        { "apply_patches", "false" },
+                        { "patches_file", "patches.index" },
+                        { "original", string.Empty },
+                        { "patch", string.Empty },
+                        { "extend", string.Empty },
+                        { "extend2", string.Empty }
+                    }
+                },
+                {
+                    "launcher", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "game_binary", gameExeName },
+                        { "wait_for_debugger", "false" },
+                        { "startup_delay", "0" },
+                        { "mice_dll", "mice.dll" },
+                        { "inject", string.Empty }
+                    }
+                },
+                {
+                    "sysconf", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "platform", GetMicePlatformValue().ToString() },
+                        { "region", regionValue.ToString() },
+                        { "rental", "false" },
+                        { "dipsw", GetMiceTextValue("DipSwitch", "60") },
+                        { "freeplay", MiceBool(freePlay) },
+                        { "credit_rate", GetMiceIntValue("CreditRate", 1).ToString() },
+                        { "pcb_serial", pcbSerial },
+                        { "keychip_serial", keychipSerial },
+                        { "keychip_subnet", GetMiceTextValue("KeychipSubnet", "192.168.37.0/24") }
+                    }
+                },
+                {
+                    "window", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "windowed", MiceBool(windowed) },
+                        { "borderless", MiceBool(GetMiceBoolValue("Borderless", false)) },
+                        { "adaptor", GetMiceIntValue("DisplayAdaptor", 0).ToString() },
+                        { "centre", MiceBool(GetMiceBoolValue("CenterWindow", true)) },
+                        { "x", GetMiceIntValue("WindowX", 0).ToString() },
+                        { "y", GetMiceIntValue("WindowY", 0).ToString() },
+                        { "nosize", MiceBool(GetMiceBoolValue("NoResize", false)) },
+                        { "dipsw", "false" },
+                        { "w", width.ToString() },
+                        { "h", height.ToString() }
+                    }
+                },
+                {
+                    "network", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "ip_address", GetMiceTextValue("IpAddress", "192.168.37.101") },
+                        { "subnet_mask", GetMiceTextValue("SubnetMask", "255.255.255.0") },
+                        { "gateway", GetMiceTextValue("Gateway", "192.168.37.254") },
+                        { "primary_dns", GetMiceTextValue("PrimaryDns", "192.168.37.254") },
+                        { "secondary_dns", GetMiceTextValue("SecondaryDns", "0.0.0.0") },
+                        { "upstream_dns_server", GetMiceTextValue("UpstreamDnsServer", "0.0.0.0") },
+                        { "naominet_jp", naominetJp },
+                        { "ib_naominet_jp", ibNaominetJp },
+                        { "aime_naominet_jp", aimeNaominetJp },
+                        { "tenporouter_loc", "10.0.0.254" },
+                        { "bbrouter_loc", "10.0.0.254" },
+                        { "mobirouter_loc", "10.0.0.254" },
+                        { "dslrouter_loc", "10.0.0.254" },
+                        { "mac", GetMiceTextValue("MacAddressSuffix", "0A2F1D") }
+                    }
+                },
+                {
+                    "drivers", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "columba", "true" },
+                        { "mxsram", "true" },
+                        { "mxsuperio", "true" },
+                        { "mxjvs", "true" },
+                        { "mxhwreset", "true" },
+                        { "mxsmbus", "true" },
+                        { "mxparallel", "true" },
+                        { "htsysmnt", "true" },
+                        { "platform", "true" }
+                    }
+                },
+                {
+                    "hooks", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "logging", "true" },
+                        { "gui", "true" },
+                        { "setupapi", "true" },
+                        { "commio", "true" },
+                        { "io", "true" },
+                        { "processes", "true" },
+                        { "network", "true" },
+                        { "time", "true" },
+                        { "registry", "true" },
+                        { "drives", "true" },
+                        { "system", "true" },
+                        { "dinput", "true" }
+                    }
+                },
+                {
+                    "keys", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "test", "112" },
+                        { "service", "113" },
+                        { "card_p1", "13" },
+                        { "card_p2", "32" }
+                    }
+                },
+                {
+                    "devices", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "do_auto", "true" },
+                        { "com1", string.Empty },
+                        { "com2", string.Empty },
+                        { "com3", string.Empty },
+                        { "com5", string.Empty },
+                        { "com6", string.Empty },
+                        { "com7", string.Empty },
+                        { "com8", string.Empty },
+                        { "add_idlers", "true" }
+                    }
+                },
+                {
+                    "aime", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "player1_card", string.Empty },
+                        { "player1_cardfile", "aime1.txt" },
+                        { "player2_card", string.Empty },
+                        { "player2_cardfile", "aime2.txt" }
+                    }
+                },
+                {
+                    "ffb", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "enable", MiceBool(GetMiceBoolValue("Enable FFB", true)) },
+                        { "constantForceStrength", GetMiceIntValue("FFB Constant Force", 100).ToString() },
+                        { "damperStrength", GetMiceIntValue("FFB Damper", 100).ToString() },
+                        { "rumbleStrength", GetMiceIntValue("FFB Rumble", 100).ToString() },
+                        { "rumbleDuration", GetMiceIntValue("FFB Rumble Duration", 100).ToString() },
+                        { "baseDamperStrength", GetMiceIntValue("FFB Base Damper", 20).ToString() },
+                        { "deadBand", GetMiceIntValue("FFB Dead Band", 20).ToString() }
+                    }
+                }
+            };
+
+            var idasUpdates = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                {
+                    "CardReader", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "cardfile", GetMiceTextValue("CardFile", "InidCrd.bin") },
+                        { "insert_key", "73" },
+                        { "auto_insert", MiceBool(GetMiceBoolValue("Auto Card Insert", false)) }
+                    }
+                },
+                {
+                    "ShaderPatch", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "enable", MiceBool(GetMiceBoolValue("ShaderPatch", false)) }
+                    }
+                },
+                {
+                    "Coins", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "start", GetMiceIntValue("CoinStart", 1).ToString() },
+                        { "continues", GetMiceIntValue("CoinContinue", 1).ToString() },
+                        { "card", GetMiceIntValue("CoinCard", 3).ToString() },
+                        { "car", GetMiceIntValue("CoinCar", 3).ToString() }
+                    }
+                },
+                {
+                    "ServerBox", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "offlineMode", MiceBool(GetMiceBoolValue("OfflineMode", true)) },
+                        { "skipInitialization", MiceBool(GetMiceBoolValue("SkipInitialization", true)) },
+                        { "inshop_subnet", GetMiceTextValue("InShopSubnet", "192.168.1.0/24") },
+                        { "inshop_ip", GetMiceTextValue("InShopIP", "0.0.0.0") },
+                        { "simulateNetwork", MiceBool(GetMiceBoolValue("SimulateNetwork", false)) }
+                    }
+                },
+                {
+                    "io3", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "test", "112" },
+                        { "service", "113" },
+                        { "coin", "114" },
+                        { "mode", inputMode },
+                        { "restrict_", "128" }
+                    }
+                },
+                {
+                    "xinput", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "controllerIndex", xinputControllerIndex.ToString() },
+                        { "singleStickSteering", MiceBool(GetMiceBoolValue("singleStickSteering", true)) },
+                        { "linearSteering", MiceBool(GetMiceBoolValue("linearSteering", true)) },
+                        { "leftStickDeadzone", GetMiceIntValue("leftStickDeadzone", 7849).ToString() },
+                        { "rightStickDeadzone", GetMiceIntValue("rightStickDeadzone", 8689).ToString() },
+                        { "test", GetMiceXInputButtonValue("Test", InputMapping.Test, string.Empty) },
+                        { "service", GetMiceXInputButtonValue("Service", InputMapping.Service1, string.Empty) },
+                        { "coin", GetMiceXInputButtonValue("Coin", InputMapping.Coin1, string.Empty) },
+                        { "cardInsert", GetMiceXInputButtonValue("Card Insert", InputMapping.Card1, string.Empty) },
+                        { "up", GetMiceXInputButtonValue("Menu Up", InputMapping.P1ButtonUp, "DPadUp") },
+                        { "down", GetMiceXInputButtonValue("Menu Down", InputMapping.P1ButtonDown, "DPadDown") },
+                        { "left", GetMiceXInputButtonValue("Menu Left", InputMapping.P1ButtonLeft, "DPadLeft") },
+                        { "right", GetMiceXInputButtonValue("Menu Right", InputMapping.P1ButtonRight, "DPadRight") },
+                        { "start", GetMiceXInputButtonValue("Start", InputMapping.P1ButtonStart, "Start|A") },
+                        { "viewChg", GetMiceXInputButtonValue("View Change", InputMapping.P1Button1, "Back|B") },
+                        { "shiftDn", GetMiceXInputButtonValue("Shift Down", InputMapping.P2ButtonDown, "Y|LeftShoulder") },
+                        { "shiftUp", GetMiceXInputButtonValue("Shift Up", InputMapping.P2ButtonUp, "X|RightShoulder") },
+                        { "wheelAxis", xinputWheelAxis },
+                        { "accelAxis", xinputAccelAxis },
+                        { "brakeAxis", xinputBrakeAxis }
+                    }
+                },
+                {
+                    "dinput", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "deviceName", wheelDeviceName },
+                        { "buttonsName", buttonsDeviceName },
+                        { "pedalsName", pedalsDeviceName },
+                        { "shifterName", shifterDeviceName },
+                        { "brakeAxis", GetMiceDirectInputAxisValue("Brake", AnalogType.Brake, InputMapping.Analog4, "RZ") },
+                        { "accelAxis", GetMiceDirectInputAxisValue("Gas", AnalogType.Gas, InputMapping.Analog2, "Y") },
+                        { "test", GetMiceDirectInputButtonValue("Test", InputMapping.Test, 0).ToString() },
+                        { "service", GetMiceDirectInputButtonValue("Service", InputMapping.Service1, 0).ToString() },
+                        { "coin", GetMiceDirectInputButtonValue("Coin", InputMapping.Coin1, 0).ToString() },
+                        { "cardInsert", GetMiceDirectInputButtonValue("Card Insert", InputMapping.Card1, 0).ToString() },
+                        { "up", GetMiceDirectInputButtonValue("Menu Up", InputMapping.P1ButtonUp, 0).ToString() },
+                        { "down", GetMiceDirectInputButtonValue("Menu Down", InputMapping.P1ButtonDown, 0).ToString() },
+                        { "left", GetMiceDirectInputButtonValue("Menu Left", InputMapping.P1ButtonLeft, 0).ToString() },
+                        { "right", GetMiceDirectInputButtonValue("Menu Right", InputMapping.P1ButtonRight, 0).ToString() },
+                        { "start", GetMiceDirectInputButtonValue("Start", InputMapping.P1ButtonStart, 0).ToString() },
+                        { "viewChg", GetMiceDirectInputButtonValue("View Change", InputMapping.P1Button1, 0).ToString() },
+                        { "shiftDn", GetMiceDirectInputButtonValue("Shift Down", InputMapping.P2ButtonDown, 0).ToString() },
+                        { "shiftUp", GetMiceDirectInputButtonValue("Shift Up", InputMapping.P2ButtonUp, 0).ToString() },
+                        { "reverseAccelAxis", MiceBool(GetMiceDirectInputAxisReverse("Gas", AnalogType.Gas, InputMapping.Analog2, false)) },
+                        { "reverseBrakeAxis", MiceBool(GetMiceDirectInputAxisReverse("Brake", AnalogType.Brake, InputMapping.Analog4, false)) }
+                    }
+                }
+            };
+
+            var config = new StringBuilder();
+            config.AppendLine("[mice]");
+            config.AppendLine($"log_level = {logLevel}");
+            config.AppendLine($"log_to_file = {MiceBool(logToFile)}");
+            config.AppendLine("log_file = log.txt");
+            config.AppendLine("apply_patches = false");
+            config.AppendLine("patches_file = patches.index");
+            config.AppendLine("original =");
+            config.AppendLine("patch =");
+            config.AppendLine("extend =");
+            config.AppendLine("extend2 =");
+            config.AppendLine();
+            config.AppendLine("[launcher]");
+            config.AppendLine($"game_binary = {gameExeName}");
+            config.AppendLine("wait_for_debugger = false");
+            config.AppendLine("startup_delay = 0");
+            config.AppendLine("mice_dll = mice.dll");
+            config.AppendLine("inject =");
+            config.AppendLine();
+            config.AppendLine("[sysconf]");
+            config.AppendLine($"platform = {GetMicePlatformValue()}");
+            config.AppendLine($"region = {regionValue}");
+            config.AppendLine("rental = false");
+            config.AppendLine($"dipsw = {GetMiceTextValue("DipSwitch", "60")}");
+            config.AppendLine($"freeplay = {MiceBool(freePlay)}");
+            config.AppendLine($"credit_rate = {GetMiceIntValue("CreditRate", 1)}");
+            config.AppendLine($"pcb_serial = {pcbSerial}");
+            config.AppendLine($"keychip_serial = {keychipSerial}");
+            config.AppendLine($"keychip_subnet = {GetMiceTextValue("KeychipSubnet", "192.168.37.0/24")}");
+            config.AppendLine();
+            config.AppendLine("[window]");
+            config.AppendLine($"windowed = {MiceBool(windowed)}");
+            config.AppendLine($"borderless = {MiceBool(GetMiceBoolValue("Borderless", false))}");
+            config.AppendLine($"adaptor = {GetMiceIntValue("DisplayAdaptor", 0)}");
+            config.AppendLine($"centre = {MiceBool(GetMiceBoolValue("CenterWindow", true))}");
+            config.AppendLine($"x = {GetMiceIntValue("WindowX", 0)}");
+            config.AppendLine($"y = {GetMiceIntValue("WindowY", 0)}");
+            config.AppendLine($"nosize = {MiceBool(GetMiceBoolValue("NoResize", false))}");
+            config.AppendLine("dipsw = false");
+            config.AppendLine($"w = {width}");
+            config.AppendLine($"h = {height}");
+            config.AppendLine();
+            config.AppendLine("[network]");
+            config.AppendLine($"ip_address = {GetMiceTextValue("IpAddress", "192.168.37.101")}");
+            config.AppendLine($"subnet_mask = {GetMiceTextValue("SubnetMask", "255.255.255.0")}");
+            config.AppendLine($"gateway = {GetMiceTextValue("Gateway", "192.168.37.254")}");
+            config.AppendLine($"primary_dns = {GetMiceTextValue("PrimaryDns", "192.168.37.254")}");
+            config.AppendLine($"secondary_dns = {GetMiceTextValue("SecondaryDns", "0.0.0.0")}");
+            config.AppendLine($"upstream_dns_server = {GetMiceTextValue("UpstreamDnsServer", "0.0.0.0")}");
+            config.AppendLine($"naominet_jp = {naominetJp}");
+            config.AppendLine($"ib_naominet_jp = {ibNaominetJp}");
+            config.AppendLine($"aime_naominet_jp = {aimeNaominetJp}");
+            config.AppendLine("tenporouter_loc = 10.0.0.254");
+            config.AppendLine("bbrouter_loc = 10.0.0.254");
+            config.AppendLine("mobirouter_loc = 10.0.0.254");
+            config.AppendLine("dslrouter_loc = 10.0.0.254");
+            config.AppendLine($"mac = {GetMiceTextValue("MacAddressSuffix", "0A2F1D")}");
+            config.AppendLine();
+            config.AppendLine("[drivers]");
+            config.AppendLine("columba = true");
+            config.AppendLine("mxsram = true");
+            config.AppendLine("mxsuperio = true");
+            config.AppendLine("mxjvs = true");
+            config.AppendLine("mxhwreset = true");
+            config.AppendLine("mxsmbus = true");
+            config.AppendLine("mxparallel = true");
+            config.AppendLine("htsysmnt = true");
+            config.AppendLine("platform = true");
+            config.AppendLine();
+            config.AppendLine("[hooks]");
+            config.AppendLine("logging = true");
+            config.AppendLine("gui = true");
+            config.AppendLine("setupapi = true");
+            config.AppendLine("commio = true");
+            config.AppendLine("io = true");
+            config.AppendLine("processes = true");
+            config.AppendLine("network = true");
+            config.AppendLine("time = true");
+            config.AppendLine("registry = true");
+            config.AppendLine("drives = true");
+            config.AppendLine("system = true");
+            config.AppendLine("dinput = true");
+            config.AppendLine();
+            config.AppendLine("[keys]");
+            config.AppendLine("test = 112");
+            config.AppendLine("service = 113");
+            config.AppendLine("card_p1 = 13");
+            config.AppendLine("card_p2 = 32");
+            config.AppendLine();
+            config.AppendLine("[devices]");
+            config.AppendLine("do_auto = true");
+            config.AppendLine("com1 =");
+            config.AppendLine("com2 =");
+            config.AppendLine("com3 =");
+            config.AppendLine("com5 =");
+            config.AppendLine("com6 =");
+            config.AppendLine("com7 =");
+            config.AppendLine("com8 =");
+            config.AppendLine("add_idlers = true");
+            config.AppendLine();
+            config.AppendLine("[aime]");
+            config.AppendLine("player1_card =");
+            config.AppendLine("player1_cardfile = aime1.txt");
+            config.AppendLine("player2_card =");
+            config.AppendLine("player2_cardfile = aime2.txt");
+            config.AppendLine();
+            config.AppendLine("[ffb]");
+            config.AppendLine($"enable = {MiceBool(GetMiceBoolValue("Enable FFB", true))}");
+            config.AppendLine($"constantForceStrength = {GetMiceIntValue("FFB Constant Force", 100)}");
+            config.AppendLine($"damperStrength = {GetMiceIntValue("FFB Damper", 100)}");
+            config.AppendLine($"rumbleStrength = {GetMiceIntValue("FFB Rumble", 100)}");
+            config.AppendLine($"rumbleDuration = {GetMiceIntValue("FFB Rumble Duration", 100)}");
+            config.AppendLine($"baseDamperStrength = {GetMiceIntValue("FFB Base Damper", 20)}");
+            config.AppendLine($"deadBand = {GetMiceIntValue("FFB Dead Band", 20)}");
+
+            var idas = new StringBuilder();
+            idas.AppendLine("[CardReader]");
+            idas.AppendLine($"cardfile = {GetMiceTextValue("CardFile", "InidCrd.bin")}");
+            idas.AppendLine("insert_key = 73");
+            idas.AppendLine($"auto_insert = {MiceBool(GetMiceBoolValue("Auto Card Insert", false))}");
+            idas.AppendLine();
+            idas.AppendLine("[ShaderPatch]");
+            idas.AppendLine($"enable = {MiceBool(GetMiceBoolValue("ShaderPatch", false))}");
+            idas.AppendLine();
+            idas.AppendLine("[Coins]");
+            idas.AppendLine($"start = {GetMiceIntValue("CoinStart", 1)}");
+            idas.AppendLine($"continues = {GetMiceIntValue("CoinContinue", 1)}");
+            idas.AppendLine($"card = {GetMiceIntValue("CoinCard", 3)}");
+            idas.AppendLine($"car = {GetMiceIntValue("CoinCar", 3)}");
+            idas.AppendLine();
+            idas.AppendLine("[ServerBox]");
+            idas.AppendLine($"offlineMode = {MiceBool(GetMiceBoolValue("OfflineMode", true))}");
+            idas.AppendLine($"skipInitialization = {MiceBool(GetMiceBoolValue("SkipInitialization", true))}");
+            idas.AppendLine($"inshop_subnet = {GetMiceTextValue("InShopSubnet", "192.168.1.0/24")}");
+            idas.AppendLine($"inshop_ip = {GetMiceTextValue("InShopIP", "0.0.0.0")}");
+            idas.AppendLine($"simulateNetwork = {MiceBool(GetMiceBoolValue("SimulateNetwork", false))}");
+            idas.AppendLine();
+            idas.AppendLine("[io3]");
+            idas.AppendLine("test = 112");
+            idas.AppendLine("service = 113");
+            idas.AppendLine("coin = 114");
+            idas.AppendLine($"mode = {inputMode}");
+            idas.AppendLine("restrict_ = 128");
+            idas.AppendLine();
+            idas.AppendLine("[xinput]");
+            idas.AppendLine($"controllerIndex = {xinputControllerIndex}");
+            idas.AppendLine($"singleStickSteering = {MiceBool(GetMiceBoolValue("singleStickSteering", true))}");
+            idas.AppendLine($"linearSteering = {MiceBool(GetMiceBoolValue("linearSteering", true))}");
+            idas.AppendLine($"leftStickDeadzone = {GetMiceIntValue("leftStickDeadzone", 7849)}");
+            idas.AppendLine($"rightStickDeadzone = {GetMiceIntValue("rightStickDeadzone", 8689)}");
+            idas.AppendLine($"test = {GetMiceXInputButtonValue("Test", InputMapping.Test, string.Empty)}");
+            idas.AppendLine($"service = {GetMiceXInputButtonValue("Service", InputMapping.Service1, string.Empty)}");
+            idas.AppendLine($"coin = {GetMiceXInputButtonValue("Coin", InputMapping.Coin1, string.Empty)}");
+            idas.AppendLine($"cardInsert = {GetMiceXInputButtonValue("Card Insert", InputMapping.Card1, string.Empty)}");
+            idas.AppendLine($"up = {GetMiceXInputButtonValue("Menu Up", InputMapping.P1ButtonUp, "DPadUp")}");
+            idas.AppendLine($"down = {GetMiceXInputButtonValue("Menu Down", InputMapping.P1ButtonDown, "DPadDown")}");
+            idas.AppendLine($"left = {GetMiceXInputButtonValue("Menu Left", InputMapping.P1ButtonLeft, "DPadLeft")}");
+            idas.AppendLine($"right = {GetMiceXInputButtonValue("Menu Right", InputMapping.P1ButtonRight, "DPadRight")}");
+            idas.AppendLine($"start = {GetMiceXInputButtonValue("Start", InputMapping.P1ButtonStart, "Start|A")}");
+            idas.AppendLine($"viewChg = {GetMiceXInputButtonValue("View Change", InputMapping.P1Button1, "Back|B")}");
+            idas.AppendLine($"shiftDn = {GetMiceXInputButtonValue("Shift Down", InputMapping.P2ButtonDown, "Y|LeftShoulder")}");
+            idas.AppendLine($"shiftUp = {GetMiceXInputButtonValue("Shift Up", InputMapping.P2ButtonUp, "X|RightShoulder")}");
+            idas.AppendLine($"wheelAxis = {xinputWheelAxis}");
+            idas.AppendLine($"accelAxis = {xinputAccelAxis}");
+            idas.AppendLine($"brakeAxis = {xinputBrakeAxis}");
+            idas.AppendLine();
+            idas.AppendLine("[dinput]");
+            idas.AppendLine($"deviceName = {wheelDeviceName}");
+            idas.AppendLine($"buttonsName = {buttonsDeviceName}");
+            idas.AppendLine($"pedalsName = {pedalsDeviceName}");
+            idas.AppendLine($"shifterName = {shifterDeviceName}");
+            idas.AppendLine($"brakeAxis = {GetMiceDirectInputAxisValue("Brake", AnalogType.Brake, InputMapping.Analog4, "RZ")}");
+            idas.AppendLine($"accelAxis = {GetMiceDirectInputAxisValue("Gas", AnalogType.Gas, InputMapping.Analog2, "Y")}");
+            idas.AppendLine($"test = {GetMiceDirectInputButtonValue("Test", InputMapping.Test, 0)}");
+            idas.AppendLine($"service = {GetMiceDirectInputButtonValue("Service", InputMapping.Service1, 0)}");
+            idas.AppendLine($"coin = {GetMiceDirectInputButtonValue("Coin", InputMapping.Coin1, 0)}");
+            idas.AppendLine($"cardInsert = {GetMiceDirectInputButtonValue("Card Insert", InputMapping.Card1, 0)}");
+            idas.AppendLine($"up = {GetMiceDirectInputButtonValue("Menu Up", InputMapping.P1ButtonUp, 0)}");
+            idas.AppendLine($"down = {GetMiceDirectInputButtonValue("Menu Down", InputMapping.P1ButtonDown, 0)}");
+            idas.AppendLine($"left = {GetMiceDirectInputButtonValue("Menu Left", InputMapping.P1ButtonLeft, 0)}");
+            idas.AppendLine($"right = {GetMiceDirectInputButtonValue("Menu Right", InputMapping.P1ButtonRight, 0)}");
+            idas.AppendLine($"start = {GetMiceDirectInputButtonValue("Start", InputMapping.P1ButtonStart, 0)}");
+            idas.AppendLine($"viewChg = {GetMiceDirectInputButtonValue("View Change", InputMapping.P1Button1, 0)}");
+            idas.AppendLine($"shiftDn = {GetMiceDirectInputButtonValue("Shift Down", InputMapping.P2ButtonDown, 0)}");
+            idas.AppendLine($"shiftUp = {GetMiceDirectInputButtonValue("Shift Up", InputMapping.P2ButtonUp, 0)}");
+            idas.AppendLine($"reverseAccelAxis = {MiceBool(GetMiceDirectInputAxisReverse("Gas", AnalogType.Gas, InputMapping.Analog2, false))}");
+            idas.AppendLine($"reverseBrakeAxis = {MiceBool(GetMiceDirectInputAxisReverse("Brake", AnalogType.Brake, InputMapping.Analog4, false))}");
+
+            WriteMiceToolsIniFile(Path.Combine(miceDir, "config.ini"), config.ToString(), configUpdates);
+            RemoveMiceToolsIniValue(Path.Combine(miceDir, "config.ini"), "launcher", "boot_switch_wait_ms");
+            WriteMiceToolsIniFile(Path.Combine(miceDir, "idas.ini"), idas.ToString(), idasUpdates);
+            DeleteLegacyMiceToolsConfigFile(Path.Combine(gameDir, "config.ini"));
+            DeleteLegacyMiceToolsConfigFile(Path.Combine(gameDir, "idas.ini"));
+        }
+
+        private void WriteLinuxLoaderConfigFile(string gameDir)
+        {
+            var kittenDir = Path.Combine(gameDir, "kitten");
+            Directory.CreateDirectory(kittenDir);
+
+            var width = GetMiceIntValue("ResolutionWidth", 1360);
+            var height = GetMiceIntValue("ResolutionHeight", 768);
+            var windowed = _gameProfile.ConfigValues.Any(x => x.FieldName == "Windowed" && x.FieldValue == "1") ||
+                           _gameProfile.ConfigValues.Any(x => x.FieldName == "DisplayMode" && x.FieldValue == "Windowed");
+            var isInitialD4Export = IsInitialD4ExportProfile();
+            var offlineMode = isInitialD4Export ? false : GetMiceBoolValue("OfflineMode", true);
+            var networkRedirect = GetMiceTextValue(new[] { "naominet_jp", "NetworkRedirect" }, "127.0.0.1");
+            var networkRouter = GetMiceTextValue(new[] { "Gateway", "NetworkRouter" }, "10.0.0.254");
+            var networkSubnet = GetMiceTextValue(new[] { "InShopSubnet", "NetworkSubnet" }, isInitialD4Export ? "192.168.3.0/24" : "192.168.37.0/24");
+            var simulateNetwork = isInitialD4Export ? true : GetMiceBoolValue("SimulateNetwork", false);
+            var keychipSerial = GetLinuxLoaderKeychipSerialValue();
+            var inputMode = GetLinuxLoaderInputModeValue();
+
+            var testButton = GetMiceJoystickButton("Test", InputMapping.Test);
+            var serviceButton = GetMiceJoystickButton("Service", InputMapping.Service1);
+            var coinButton = GetMiceJoystickButton("Coin", InputMapping.Coin1);
+            var startButton = GetMiceJoystickButton("Start", InputMapping.P1ButtonStart);
+            var viewChangeButton = GetMiceJoystickButton("View Change", InputMapping.P1Button1);
+            var menuUpButton = GetMiceJoystickButton("Menu Up", InputMapping.P1ButtonUp);
+            var menuDownButton = GetMiceJoystickButton("Menu Down", InputMapping.P1ButtonDown);
+            var menuLeftButton = GetMiceJoystickButton("Menu Left", InputMapping.P1ButtonLeft);
+            var menuRightButton = GetMiceJoystickButton("Menu Right", InputMapping.P1ButtonRight);
+            var shiftDownButton = GetMiceJoystickButton("Shift Down", InputMapping.P2ButtonDown);
+            var shiftUpButton = GetMiceJoystickButton("Shift Up", InputMapping.P2ButtonUp);
+            var wheelAxis = GetMiceJoystickAxis("Wheel Axis", AnalogType.Wheel, InputMapping.Analog0);
+            var gasAxis = GetMiceJoystickAxis("Gas", AnalogType.Gas, InputMapping.Analog2);
+            var brakeAxis = GetMiceJoystickAxis("Brake", AnalogType.Brake, InputMapping.Analog4);
+
+            var wheelDeviceName = GetMiceDirectInputDeviceName(wheelAxis);
+            if (string.IsNullOrWhiteSpace(wheelDeviceName))
+                wheelDeviceName = GetMiceDirectInputDeviceName(startButton, viewChangeButton, menuUpButton, menuDownButton, menuLeftButton, menuRightButton, testButton, serviceButton, coinButton, shiftDownButton, shiftUpButton);
+
+            var pedalsDeviceName = GetMiceDirectInputDeviceName(gasAxis, brakeAxis);
+            if (string.Equals(pedalsDeviceName, wheelDeviceName, StringComparison.OrdinalIgnoreCase))
+                pedalsDeviceName = string.Empty;
+
+            var shifterDeviceName = GetMiceDirectInputDeviceName(shiftDownButton, shiftUpButton);
+            if (string.Equals(shifterDeviceName, wheelDeviceName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(shifterDeviceName, pedalsDeviceName, StringComparison.OrdinalIgnoreCase))
+            {
+                shifterDeviceName = string.Empty;
+            }
+
+            var configUpdates = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                {
+                    "display", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "dipsw", "false" },
+                        { "width", width.ToString() },
+                        { "height", height.ToString() },
+                        { "borderless", MiceBool(GetMiceBoolValue("Borderless", false)) },
+                        { "fullscreen", MiceBool(!windowed) },
+                        { "render_scale", GetMiceIntValue("RenderScale", 1).ToString() }
+                    }
+                },
+                {
+                    "network", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "enable", MiceBool(!offlineMode) },
+                        { "redirect", networkRedirect },
+                        { "router", networkRouter },
+                        { "subnet", networkSubnet },
+                        { "simulateNetwork", MiceBool(simulateNetwork) }
+                    }
+                },
+                {
+                    "sysconf", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "log_level", GetMiceIntValue("LogLevel", 3).ToString() },
+                        { "dipsw", GetMiceTextValue("DipSwitch", "38") },
+                        { "id5_chinese_language", MiceBool(GetMiceBoolValue("Chinese Localization", false)) },
+                        { "region", GetLinuxLoaderRegionValue().ToString() },
+                        { "keychip_serial", keychipSerial },
+                        { "pcb_serial", GetMiceTextValue(new[] { "pcb_serial", "PcbSerial" }, "A80E-02A88888888") }
+                    }
+                },
+                {
+                    "Coins", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "freeplay", MiceBool(GetMiceBoolValue("FreePlay", true)) },
+                        { "credit_rate", GetMiceIntValue("CreditRate", 1).ToString() },
+                        { "start", GetMiceIntValue("CoinStart", 2).ToString() },
+                        { "continues", GetMiceIntValue("CoinContinue", 2).ToString() },
+                        { "card", GetMiceIntValue("CoinCard", 3).ToString() },
+                        { "car", GetMiceIntValue("CoinCar", 3).ToString() }
+                    }
+                },
+                {
+                    "path", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "emulate_jvs", "true" },
+                        { "sram_path", "kitten/sram.bin" },
+                        { "eeprom_path", "kitten/eeprom.bin" }
+                    }
+                },
+                {
+                    "io3", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "test", GetMiceIntValue("TestKey", 0x70).ToString() },
+                        { "service", GetMiceIntValue("ServiceKey", 0x71).ToString() },
+                        { "coin", GetMiceIntValue("CoinKey", 0x72).ToString() },
+                        { "mode", inputMode.ToString() },
+                        { "restrict_", GetMiceIntValue("WheelRestrict", 128).ToString() }
+                    }
+                },
+                {
+                    "ffb", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "enable", MiceBool(GetMiceBoolValue("Enable FFB", true)) },
+                        { "constantForceStrength", GetMiceIntValue("FFB Constant Force", 100).ToString() },
+                        { "damperStrength", GetMiceIntValue("FFB Damper", 100).ToString() },
+                        { "rumbleStrength", GetMiceIntValue("FFB Rumble", 100).ToString() },
+                        { "rumbleDuration", GetMiceIntValue("FFB Rumble Duration", 100).ToString() },
+                        { "baseDamperStrength", GetMiceIntValue("FFB Base Damper", 20).ToString() },
+                        { "deadBand", GetMiceIntValue("FFB Dead Band", 20).ToString() }
+                    }
+                },
+                {
+                    "xinput", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "singleStickSteering", MiceBool(GetMiceBoolValue("singleStickSteering", true)) },
+                        { "linearSteering", MiceBool(GetMiceBoolValue("linearSteering", true)) },
+                        { "leftStickDeadzone", GetMiceIntValue("leftStickDeadzone", 7849).ToString() },
+                        { "rightStickDeadzone", GetMiceIntValue("rightStickDeadzone", 8689).ToString() },
+                        { "test", GetLinuxLoaderXInputButtonValue("Test", InputMapping.Test, 0).ToString() },
+                        { "service", GetLinuxLoaderXInputButtonValue("Service", InputMapping.Service1, 0).ToString() },
+                        { "coin", GetLinuxLoaderXInputButtonValue("Coin", InputMapping.Coin1, 0).ToString() },
+                        { "up", GetLinuxLoaderXInputButtonValue("Menu Up", InputMapping.P1ButtonUp, 1).ToString() },
+                        { "down", GetLinuxLoaderXInputButtonValue("Menu Down", InputMapping.P1ButtonDown, 2).ToString() },
+                        { "left", GetLinuxLoaderXInputButtonValue("Menu Left", InputMapping.P1ButtonLeft, 4).ToString() },
+                        { "right", GetLinuxLoaderXInputButtonValue("Menu Right", InputMapping.P1ButtonRight, 8).ToString() },
+                        { "start", GetLinuxLoaderXInputButtonValue("Start", InputMapping.P1ButtonStart, 4112).ToString() },
+                        { "viewChg", GetLinuxLoaderXInputButtonValue("View Change", InputMapping.P1Button1, 8224).ToString() },
+                        { "shiftDn", GetLinuxLoaderXInputButtonValue("Shift Down", InputMapping.P2ButtonDown, 33024).ToString() },
+                        { "shiftUp", GetLinuxLoaderXInputButtonValue("Shift Up", InputMapping.P2ButtonUp, 16896).ToString() },
+                        { "wheelAxis", GetLinuxLoaderXInputAxisValue("Wheel Axis", AnalogType.Wheel, InputMapping.Analog0, "LX") },
+                        { "accelAxis", GetLinuxLoaderXInputAxisValue("Gas", AnalogType.Gas, InputMapping.Analog2, "RT") },
+                        { "brakeAxis", GetLinuxLoaderXInputAxisValue("Brake", AnalogType.Brake, InputMapping.Analog4, "LT") },
+                        { "reverseWheelAxis", MiceBool(GetLinuxLoaderXInputAxisReverse("Wheel Axis", AnalogType.Wheel, InputMapping.Analog0, false)) },
+                        { "reverseAccelAxis", MiceBool(GetLinuxLoaderXInputAxisReverse("Gas", AnalogType.Gas, InputMapping.Analog2, false)) },
+                        { "reverseBrakeAxis", MiceBool(GetLinuxLoaderXInputAxisReverse("Brake", AnalogType.Brake, InputMapping.Analog4, false)) }
+                    }
+                },
+                {
+                    "dinput", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "deviceName", wheelDeviceName },
+                        { "pedalsName", pedalsDeviceName },
+                        { "shifterName", shifterDeviceName },
+                        { "wheelAxis", GetMiceDirectInputAxisValue("Wheel Axis", AnalogType.Wheel, InputMapping.Analog0, "X") },
+                        { "brakeAxis", GetMiceDirectInputAxisValue("Brake", AnalogType.Brake, InputMapping.Analog4, "RZ") },
+                        { "accelAxis", GetMiceDirectInputAxisValue("Gas", AnalogType.Gas, InputMapping.Analog2, "Y") },
+                        { "brakeButton", "0" },
+                        { "accelButton", "0" },
+                        { "brakeAxisMinus", MiceBool(GetMiceDirectInputAxisIsMinus("Brake", AnalogType.Brake, InputMapping.Analog4, false)) },
+                        { "accelAxisMinus", MiceBool(GetMiceDirectInputAxisIsMinus("Gas", AnalogType.Gas, InputMapping.Analog2, false)) },
+                        { "brakeFullAxis", "true" },
+                        { "accelFullAxis", "true" },
+                        { "test", GetMiceDirectInputButtonValue("Test", InputMapping.Test, 0).ToString() },
+                        { "service", GetMiceDirectInputButtonValue("Service", InputMapping.Service1, 0).ToString() },
+                        { "coin", GetMiceDirectInputButtonValue("Coin", InputMapping.Coin1, 0).ToString() },
+                        { "up", GetMiceDirectInputButtonValue("Menu Up", InputMapping.P1ButtonUp, 0).ToString() },
+                        { "down", GetMiceDirectInputButtonValue("Menu Down", InputMapping.P1ButtonDown, 0).ToString() },
+                        { "left", GetMiceDirectInputButtonValue("Menu Left", InputMapping.P1ButtonLeft, 0).ToString() },
+                        { "right", GetMiceDirectInputButtonValue("Menu Right", InputMapping.P1ButtonRight, 0).ToString() },
+                        { "start", GetMiceDirectInputButtonValue("Start", InputMapping.P1ButtonStart, 5).ToString() },
+                        { "viewChg", GetMiceDirectInputButtonValue("View Change", InputMapping.P1Button1, 6).ToString() },
+                        { "shiftDn", GetMiceDirectInputButtonValue("Shift Down", InputMapping.P2ButtonDown, 8).ToString() },
+                        { "shiftUp", GetMiceDirectInputButtonValue("Shift Up", InputMapping.P2ButtonUp, 9).ToString() },
+                        { "reverseWheelAxis", MiceBool(GetMiceDirectInputAxisIsMinus("Wheel Axis", AnalogType.Wheel, InputMapping.Analog0, false)) },
+                        { "reverseAccelAxis", MiceBool(GetMiceDirectInputAxisReverse("Gas", AnalogType.Gas, InputMapping.Analog2, false)) },
+                        { "reverseBrakeAxis", MiceBool(GetMiceDirectInputAxisReverse("Brake", AnalogType.Brake, InputMapping.Analog4, false)) }
+                    }
+                }
+            };
+
+            var config = new StringBuilder();
+            config.AppendLine("[display]");
+            config.AppendLine("dipsw = false");
+            config.AppendLine($"width = {width}");
+            config.AppendLine($"height = {height}");
+            config.AppendLine($"borderless = {MiceBool(GetMiceBoolValue("Borderless", false))}");
+            config.AppendLine($"fullscreen = {MiceBool(!windowed)}");
+            config.AppendLine($"render_scale = {GetMiceIntValue("RenderScale", 1)}");
+            config.AppendLine();
+            config.AppendLine("[network]");
+            config.AppendLine($"enable = {MiceBool(!offlineMode)}");
+            config.AppendLine($"redirect = {networkRedirect}");
+            config.AppendLine($"router = {networkRouter}");
+            config.AppendLine($"subnet = {networkSubnet}");
+            config.AppendLine($"simulateNetwork = {MiceBool(simulateNetwork)}");
+            config.AppendLine();
+            config.AppendLine("[sysconf]");
+            config.AppendLine($"log_level = {GetMiceIntValue("LogLevel", 3)}");
+            config.AppendLine($"dipsw = {GetMiceTextValue("DipSwitch", "38")}");
+            config.AppendLine($"id5_chinese_language = {MiceBool(GetMiceBoolValue("Chinese Localization", false))}");
+            config.AppendLine($"region = {GetLinuxLoaderRegionValue()}");
+            config.AppendLine($"keychip_serial = {keychipSerial}");
+            config.AppendLine($"pcb_serial = {GetMiceTextValue(new[] { "pcb_serial", "PcbSerial" }, "A80E-02A88888888")}");
+            config.AppendLine();
+            config.AppendLine("[Coins]");
+            config.AppendLine($"freeplay = {MiceBool(GetMiceBoolValue("FreePlay", true))}");
+            config.AppendLine($"credit_rate = {GetMiceIntValue("CreditRate", 1)}");
+            config.AppendLine($"start = {GetMiceIntValue("CoinStart", 2)}");
+            config.AppendLine($"continues = {GetMiceIntValue("CoinContinue", 2)}");
+            config.AppendLine($"card = {GetMiceIntValue("CoinCard", 3)}");
+            config.AppendLine($"car = {GetMiceIntValue("CoinCar", 3)}");
+            config.AppendLine();
+            config.AppendLine("[path]");
+            config.AppendLine("emulate_jvs = true");
+            config.AppendLine("sram_path = kitten/sram.bin");
+            config.AppendLine("eeprom_path = kitten/eeprom.bin");
+            config.AppendLine();
+            config.AppendLine("[io3]");
+            config.AppendLine($"test = {GetMiceIntValue("TestKey", 0x70)}");
+            config.AppendLine($"service = {GetMiceIntValue("ServiceKey", 0x71)}");
+            config.AppendLine($"coin = {GetMiceIntValue("CoinKey", 0x72)}");
+            config.AppendLine($"mode = {inputMode}");
+            config.AppendLine($"restrict_ = {GetMiceIntValue("WheelRestrict", 128)}");
+            config.AppendLine();
+            config.AppendLine("[ffb]");
+            config.AppendLine($"enable = {MiceBool(GetMiceBoolValue("Enable FFB", true))}");
+            config.AppendLine($"constantForceStrength = {GetMiceIntValue("FFB Constant Force", 100)}");
+            config.AppendLine($"damperStrength = {GetMiceIntValue("FFB Damper", 100)}");
+            config.AppendLine($"rumbleStrength = {GetMiceIntValue("FFB Rumble", 100)}");
+            config.AppendLine($"rumbleDuration = {GetMiceIntValue("FFB Rumble Duration", 100)}");
+            config.AppendLine($"baseDamperStrength = {GetMiceIntValue("FFB Base Damper", 20)}");
+            config.AppendLine($"deadBand = {GetMiceIntValue("FFB Dead Band", 20)}");
+            config.AppendLine();
+            config.AppendLine("[xinput]");
+            foreach (var value in configUpdates["xinput"])
+                config.AppendLine($"{value.Key} = {value.Value}");
+            config.AppendLine();
+            config.AppendLine("[dinput]");
+            foreach (var value in configUpdates["dinput"])
+                config.AppendLine($"{value.Key} = {value.Value}");
+
+            WriteMiceToolsIniFile(Path.Combine(kittenDir, "config.ini"), config.ToString(), configUpdates);
         }
 
         public void RunAndWait(string loaderExe, string daemonPath)
@@ -274,7 +2214,9 @@ namespace TeknoParrotUi.Views.GameRunningCode.ProcessManagement
 
                 // Set DPI aware compatibility flag via registry to avoid awkward scaling on 4k displays or laptops etc
                 // also, check so we don't add elf files to the registry as thats kinda pointless
-                if (_gameProfile.EmulatorType != EmulatorType.ElfLdr2 && _gameProfile.EmulatorType != EmulatorType.Lindbergh)
+                if (_gameProfile.EmulatorType != EmulatorType.ElfLdr2 &&
+                    _gameProfile.EmulatorType != EmulatorType.Lindbergh &&
+                    _gameProfile.EmulatorType != EmulatorType.LinuxLoader)
                 {
                     GameRunningCode.Utilities.GameRunningUtils.SetDPIAwareRegistryValue(_gameLocation);
                 }
@@ -285,12 +2227,91 @@ namespace TeknoParrotUi.Views.GameRunningCode.ProcessManagement
                      loaderExe.IndexOf("_64", StringComparison.OrdinalIgnoreCase) >= 0);
 
                 ProcessStartInfo info;
+                var miceSidecarProcesses = new List<MiceToolsSidecarProcess>();
 
                 if (_gameProfile.EmulationProfile == EmulationProfile.SegaToolsIDZ)
                 {
                     info = new ProcessStartInfo(loaderExe, $" -d -k {loaderDll}.dll {Path.GetFileName(_gameProfile.GamePath)}");
                     info.UseShellExecute = false;
                     info.WorkingDirectory = Path.GetDirectoryName(_gameLocation) ?? throw new InvalidOperationException();
+                }
+                else if (_gameProfile.EmulatorType == EmulatorType.MiceTools)
+                {
+                    var gameDir = Path.GetDirectoryName(_gameLocation) ?? throw new InvalidOperationException();
+                    var gameExe = Path.GetFileName(_gameLocation);
+                    var launchServerBox = GetMiceBoolValue("Launch ServerBox", false);
+                    var miceLoaderExe = PrepareMiceToolsBinaries(loaderExe, gameDir);
+                    WriteMiceToolsConfigFiles(gameDir, gameExe, windowed);
+                    miceSidecarProcesses = StartMiceToolsInitialDSidecarProcesses(miceLoaderExe, gameDir, launchServerBox, textBoxConsole);
+
+                    var miceParameters = new List<string>
+                    {
+                        "-b",
+                        $"\"{gameExe}\"",
+                        "-p"
+                    };
+
+                    if (_isTest)
+                    {
+                        miceParameters.Add(string.IsNullOrWhiteSpace(_gameProfile.TestMenuParameter) ? "-t" : _gameProfile.TestMenuParameter);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(custom))
+                    {
+                        miceParameters.Add(custom);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(extra_xml))
+                    {
+                        miceParameters.Add(extra_xml);
+                    }
+
+                    info = new ProcessStartInfo(miceLoaderExe, string.Join(" ", miceParameters));
+                    info.UseShellExecute = false;
+                    info.WorkingDirectory = gameDir;
+                }
+                else if (_gameProfile.EmulatorType == EmulatorType.LinuxLoader)
+                {
+                    var gameDir = Path.GetDirectoryName(_gameLocation) ?? throw new InvalidOperationException();
+                    var gameElf = Path.GetFileName(_gameLocation);
+                    var launchServerBox = GetMiceBoolValue("Launch ServerBox", false);
+                    WriteLinuxLoaderConfigFile(gameDir);
+
+                    var picoProcess = StartLinuxLoaderPicodaemonProcess(loaderExe, gameDir, textBoxConsole);
+                    if (picoProcess != null)
+                        miceSidecarProcesses.Add(picoProcess);
+
+                    if (launchServerBox)
+                    {
+                        var serverBoxProcess = StartLinuxLoaderServerBoxProcess(loaderExe, textBoxConsole);
+                        if (serverBoxProcess != null)
+                            miceSidecarProcesses.Add(serverBoxProcess);
+                    }
+
+                    var linuxLoaderParameters = new List<string>
+                    {
+                        "-b",
+                        $"\"{gameElf}\""
+                    };
+
+                    if (_isTest)
+                    {
+                        linuxLoaderParameters.Add(string.IsNullOrWhiteSpace(_gameProfile.TestMenuParameter) ? "-t" : _gameProfile.TestMenuParameter);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(custom))
+                    {
+                        linuxLoaderParameters.Add(custom);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(extra_xml))
+                    {
+                        linuxLoaderParameters.Add(extra_xml);
+                    }
+
+                    info = new ProcessStartInfo(Path.GetFullPath(loaderExe), string.Join(" ", linuxLoaderParameters));
+                    info.UseShellExecute = false;
+                    info.WorkingDirectory = gameDir;
                 }
                 else if (_gameProfile.EmulatorType == EmulatorType.Dolphin)
                 {
@@ -695,14 +2716,19 @@ namespace TeknoParrotUi.Views.GameRunningCode.ProcessManagement
                 }
 
                 if (Lazydata.ParrotData.SilentMode && _gameProfile.EmulatorType != EmulatorType.Lindbergh &&
-                    _gameProfile.EmulatorType != EmulatorType.N2 && _gameProfile.EmulatorType != EmulatorType.ElfLdr2)
+                    _gameProfile.EmulatorType != EmulatorType.N2 &&
+                    _gameProfile.EmulatorType != EmulatorType.ElfLdr2 &&
+                    _gameProfile.EmulatorType != EmulatorType.LinuxLoader)
                 {
                     info.WindowStyle = ProcessWindowStyle.Hidden;
                     info.RedirectStandardError = true;
                     info.RedirectStandardOutput = true;
                     info.CreateNoWindow = true;
                 }
-                else if (Lazydata.ParrotData.SilentMode && (_gameProfile.EmulatorType == EmulatorType.ElfLdr2 || _gameProfile.EmulatorType == EmulatorType.Lindbergh))
+                else if (Lazydata.ParrotData.SilentMode &&
+                         (_gameProfile.EmulatorType == EmulatorType.ElfLdr2 ||
+                          _gameProfile.EmulatorType == EmulatorType.Lindbergh ||
+                          _gameProfile.EmulatorType == EmulatorType.LinuxLoader))
                 {
                     info.WindowStyle = ProcessWindowStyle.Hidden;
                     info.CreateNoWindow = true;
@@ -884,7 +2910,7 @@ namespace TeknoParrotUi.Views.GameRunningCode.ProcessManagement
                     GameRunningCode.Utilities.GameRunningUtils.CheckAMDDriver();
                 }
 
-                if (_twoExes && _secondExeFirst)
+                if (ShouldRunGenericSecondExecutable() && _secondExeFirst)
                     RunAndWait(loaderExe, $"{loaderDll} \"{_gameLocation2}\" {_secondExeArguments}");
 
                 // minimize if requested
@@ -955,7 +2981,7 @@ namespace TeknoParrotUi.Views.GameRunningCode.ProcessManagement
                 Console.WriteLine(info.FileName);
                 Console.WriteLine(info.Arguments);
 
-                if (_twoExes && !_secondExeFirst)
+                if (ShouldRunGenericSecondExecutable() && !_secondExeFirst)
                     RunAndWait(loaderExe, $"{loaderDll} \"{_gameLocation2}\" {_secondExeArguments}");
 
                 //cmdProcess.WaitForExit();
@@ -968,9 +2994,9 @@ namespace TeknoParrotUi.Views.GameRunningCode.ProcessManagement
 #endif
                 while (!cmdProcess.HasExited)
                 {
-                    if (_forceQuit)
+                    if (IsForceQuitRequested())
                     {
-                        cmdProcess.Kill();
+                        TryKillProcess(cmdProcess);
                     }
 
                     if (_gameProfile.EmulationProfile == EmulationProfile.SegaToolsIDZ)
@@ -1017,7 +3043,7 @@ namespace TeknoParrotUi.Views.GameRunningCode.ProcessManagement
                         {
                             notFoundCount = 0;
 
-                            if (_forceQuit)
+                            if (IsForceQuitRequested())
                             {
                                 try
                                 {
@@ -1038,6 +3064,8 @@ namespace TeknoParrotUi.Views.GameRunningCode.ProcessManagement
                     }
                 }
 
+                StopMiceToolsSidecarProcesses(miceSidecarProcesses);
+
 #if DEBUG
                 if (_gameRunning.jvsDebug != null)
                 {
@@ -1046,7 +3074,9 @@ namespace TeknoParrotUi.Views.GameRunningCode.ProcessManagement
 #endif
 
                 Analytics.DisableSending();
-                if (_gameProfile.EmulatorType != EmulatorType.cxbxr)
+                var forceQuitRequested = IsForceQuitRequested();
+
+                if (!forceQuitRequested && _gameProfile.EmulatorType != EmulatorType.cxbxr)
                     GameErrorMessage.ShowGameError(cmdProcess.ExitCode);
 
                 _gameRunning.TerminateThreads();
@@ -1061,28 +3091,9 @@ namespace TeknoParrotUi.Views.GameRunningCode.ProcessManagement
                 {
                     Application.Current.Dispatcher.Invoke(Application.Current.Shutdown);
                 }
-                else if (!_forceQuit)
-                {
-                    textBoxConsole.Dispatcher.Invoke(delegate
-                    {
-                        _gameRunning.gameRunning.Content = Properties.Resources.GameRunningGameStopped;
-                        _gameRunning.progressBar.IsIndeterminate = false;
-                        Application.Current.Windows.OfType<MainWindow>().Single().menuButton.IsEnabled = true;
-                    });
-                    Application.Current.Dispatcher.Invoke(delegate
-                        {
-                            Application.Current.Windows.OfType<MainWindow>().Single().contentControl.Content = _library;
-                        });
-                }
                 else
                 {
-                    textBoxConsole.Dispatcher.Invoke(delegate
-                    {
-                        _gameRunning.gameRunning.Content = Properties.Resources.GameRunningGameStopped;
-                        _gameRunning.progressBar.IsIndeterminate = false;
-                        MessageBoxHelper.WarningOK(Properties.Resources.GameRunningCheckTaskMgr);
-                        Application.Current.Windows.OfType<MainWindow>().Single().menuButton.IsEnabled = true;
-                    });
+                    CompleteGameRun(textBoxConsole, forceQuitRequested && !_exitHotkeyQuitRequested);
                 }
             });
             gameThread.Start();

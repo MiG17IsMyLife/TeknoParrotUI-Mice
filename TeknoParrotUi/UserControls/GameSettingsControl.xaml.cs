@@ -41,9 +41,15 @@ namespace TeknoParrotUi.UserControls
             _contentControl = contentControl;
             _library = library;
 
-            // Ensure MergedInput is available in the Input API dropdown
             var inputApiField = gameProfile.ConfigValues.Find(cv => cv.FieldName == "Input API");
-            if (inputApiField?.FieldOptions != null && !inputApiField.FieldOptions.Contains("MergedInput"))
+            if (inputApiField?.FieldOptions != null &&
+                (gameProfile.EmulatorType == EmulatorType.MiceTools || gameProfile.EmulatorType == EmulatorType.LinuxLoader))
+            {
+                inputApiField.FieldOptions.RemoveAll(x => x != "XInput" && x != "DirectInput");
+                if (inputApiField.FieldValue != "XInput" && inputApiField.FieldValue != "DirectInput")
+                    inputApiField.FieldValue = "XInput";
+            }
+            else if (inputApiField?.FieldOptions != null && !inputApiField.FieldOptions.Contains("MergedInput"))
             {
                 inputApiField.FieldOptions.Add("MergedInput");
             }
@@ -62,7 +68,13 @@ namespace TeknoParrotUi.UserControls
                 if (!string.IsNullOrEmpty(_gameProfile.ExecutableName2))
                     exeName = $" ({_gameProfile.ExecutableName2})".Replace(";", Properties.Resources.GameSettingsExecutableOr);
 
-                GameExecutable2Text.Text = $"{Properties.Resources.GameSettingsSecondGameExecutableLabel}{exeName}:";
+                var secondExecutableLabel = (_gameProfile.EmulatorType == EmulatorType.MiceTools ||
+                                             _gameProfile.EmulatorType == EmulatorType.LinuxLoader) &&
+                                            _gameProfile.ConfigValues.Any(x => x.FieldName == "Launch ServerBox")
+                    ? "ServerBox Executable"
+                    : Properties.Resources.GameSettingsSecondGameExecutableLabel;
+
+                GameExecutable2Text.Text = $"{secondExecutableLabel}{exeName}:";
 
                 GameExecutable2Text.Visibility = Visibility.Visible;
                 GamePathBox2.Visibility = Visibility.Visible;

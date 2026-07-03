@@ -1,8 +1,8 @@
 ﻿using System.Collections.Generic;
+using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Threading.Tasks;
 using Keys = System.Windows.Forms.Keys;
 
 namespace TeknoParrotUi.Common
@@ -11,6 +11,77 @@ namespace TeknoParrotUi.Common
     {
         public static List<GameProfile> GameProfiles { get; set; }
         public static List<GameProfile> UserProfiles { get; set; }
+
+        private const string GenericLinuxLoaderKeychipSerial = "AAJE-01A99999999";
+        private const string InitialD4ExportKeychipSerial = "AAGX-01A99999999";
+
+        private static readonly Dictionary<string, string[]> ConfigFieldAliases = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "naominet_jp", new[] { "NetworkRedirect" } },
+            { "Gateway", new[] { "NetworkRouter" } },
+            { "InShopSubnet", new[] { "NetworkSubnet" } }
+        };
+
+        private static readonly Dictionary<string, int> PreserveConfigDefaultsUntilRevision = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "ID4", 5 },
+            { "ID4Kai", 5 },
+            { "ID4Exp", 5 }
+        };
+
+        private static readonly HashSet<string> InitialD4NetworkFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "OfflineMode",
+            "SimulateNetwork",
+            "Launch ServerBox",
+            "naominet_jp",
+            "InShopSubnet"
+        };
+
+        private static bool ShouldKeepTargetConfigDefault(string profileName, string fieldName, int sourceRevision, int targetRevision)
+        {
+            if (!PreserveConfigDefaultsUntilRevision.TryGetValue(profileName, out var preserveUntilRevision))
+                return false;
+
+            return sourceRevision < preserveUntilRevision &&
+                   targetRevision == preserveUntilRevision &&
+                   InitialD4NetworkFields.Contains(fieldName);
+        }
+
+        private static string GetMigratedConfigValue(GameProfile sourceProfile, string targetFieldName)
+        {
+            var directValue = sourceProfile.ConfigValues?.FirstOrDefault(x =>
+                string.Equals(x.FieldName, targetFieldName, StringComparison.OrdinalIgnoreCase));
+
+            if (directValue != null)
+                return directValue.FieldValue;
+
+            if (!ConfigFieldAliases.TryGetValue(targetFieldName, out var aliases))
+                return null;
+
+            foreach (var alias in aliases)
+            {
+                var aliasValue = sourceProfile.ConfigValues?.FirstOrDefault(x =>
+                    string.Equals(x.FieldName, alias, StringComparison.OrdinalIgnoreCase));
+
+                if (aliasValue != null)
+                    return aliasValue.FieldValue;
+            }
+
+            return null;
+        }
+
+        private static void NormalizeMigratedConfigDefaults(string profileName, GameProfile gameProfile)
+        {
+            if (!string.Equals(profileName, "ID4Exp", StringComparison.OrdinalIgnoreCase))
+                return;
+
+            var keychip = gameProfile.ConfigValues?.FirstOrDefault(x =>
+                string.Equals(x.FieldName, "keychip_serial", StringComparison.OrdinalIgnoreCase));
+
+            if (keychip != null && string.Equals(keychip.FieldValue, GenericLinuxLoaderKeychipSerial, StringComparison.OrdinalIgnoreCase))
+                keychip.FieldValue = InitialD4ExportKeychipSerial;
+        }
 
         public static void LoadProfiles(bool onlyUserProfiles)
         {
@@ -23,13 +94,14 @@ namespace TeknoParrotUi.Common
 
             if (!onlyUserProfiles)
             {
-                var lockObject = new object();
-                Parallel.ForEach(origProfiles, file =>
+                foreach (var file in origProfiles)
                 {
                     var gameProfile = JoystickHelper.DeSerializeGameProfile(file, false);
 
                     if (gameProfile == null)
-                        return;
+                        continue;
+
+                    var profileName = Path.GetFileNameWithoutExtension(file);
 
                     var isThereOther = userProfiles.FirstOrDefault(x => Path.GetFileName(x) == Path.GetFileName(file));
                     if (!string.IsNullOrWhiteSpace(isThereOther))
@@ -37,13 +109,13 @@ namespace TeknoParrotUi.Common
                         var other = JoystickHelper.DeSerializeGameProfile(isThereOther, true);
 
                         if (other == null)
-                            return;
+                            continue;
 
                         if (other.GameProfileRevision == gameProfile.GameProfileRevision)
                         {
                             other.FileName = isThereOther;
-                            other.ProfileName = Path.GetFileNameWithoutExtension(file);
-                            other.IconName = "Icons/" + Path.GetFileNameWithoutExtension(file) + ".png";
+                            other.ProfileName = profileName;
+                            other.IconName = "Icons/" + profileName + ".png";
                             other.GameInfo = JoystickHelper.DeSerializeMetadata(file);
                             if (other.GameInfo != null)
                             {
@@ -59,11 +131,8 @@ namespace TeknoParrotUi.Common
                                 other.GameNameInternal = Path.GetFileNameWithoutExtension(file) + " (Metadata Missing)";
                             }
 
-                            lock (lockObject)
-                            {
-                                profileList.Add(other);
-                            }
-                            return;
+                            profileList.Add(other);
+                            continue;
                         }
                         else
                         {
@@ -72,7 +141,7 @@ namespace TeknoParrotUi.Common
 
                             for (int i = 0; i < other.JoystickButtons.Count; i++)
                             {
-                                var button = gameProfile.JoystickButtons.FirstOrDefault(x => x.ButtonName == other.JoystickButtons[i].ButtonName);
+                                var button = gameProfile.JoystickButtons.FirstOrDefault(x => string.Equals(x.ButtonName, other.JoystickButtons[i].ButtonName, StringComparison.OrdinalIgnoreCase));
 
                                 if (button != null)
                                 {
@@ -103,18 +172,17 @@ namespace TeknoParrotUi.Common
 
                             for (int i = 0; i < gameProfile.ConfigValues.Count; i++)
                             {
-                                for (int j = 0; j < other.ConfigValues.Count; j++)
-                                {
-                                    if (gameProfile.ConfigValues[i].FieldName == other.ConfigValues[j].FieldName)
-                                    {
-                                        gameProfile.ConfigValues[i].FieldValue = other.ConfigValues[j].FieldValue;
-                                    }
-                                }
+                                var fieldName = gameProfile.ConfigValues[i].FieldName;
+                                var migratedValue = GetMigratedConfigValue(other, fieldName);
+                                if (migratedValue != null && !ShouldKeepTargetConfigDefault(profileName, fieldName, other.GameProfileRevision, gameProfile.GameProfileRevision))
+                                    gameProfile.ConfigValues[i].FieldValue = migratedValue;
                             }
 
+                            NormalizeMigratedConfigDefaults(profileName, gameProfile);
+
                             gameProfile.FileName = isThereOther;
-                            gameProfile.ProfileName = Path.GetFileNameWithoutExtension(file);
-                            gameProfile.IconName = "Icons/" + Path.GetFileNameWithoutExtension(file) + ".png";
+                            gameProfile.ProfileName = profileName;
+                            gameProfile.IconName = "Icons/" + profileName + ".png";
                             gameProfile.GameInfo = JoystickHelper.DeSerializeMetadata(file);
                             if (gameProfile.GameInfo != null)
                             {
@@ -128,16 +196,13 @@ namespace TeknoParrotUi.Common
                             gameProfile.GamePath = other.GamePath;
                             gameProfile.GamePath2 = other.GamePath2;
                             JoystickHelper.SerializeGameProfile(gameProfile);
-                            lock (lockObject)
-                            {
-                                profileList.Add(gameProfile);
-                            }
-                            return;
+                            profileList.Add(gameProfile);
+                            continue;
                         }
                     }
                     gameProfile.FileName = file;
-                    gameProfile.ProfileName = Path.GetFileNameWithoutExtension(file);
-                    gameProfile.IconName = "Icons/" + Path.GetFileNameWithoutExtension(file) + ".png";
+                    gameProfile.ProfileName = profileName;
+                    gameProfile.IconName = "Icons/" + profileName + ".png";
                     gameProfile.GameInfo = JoystickHelper.DeSerializeMetadata(file);
                     if (gameProfile.GameInfo != null)
                     {
@@ -153,35 +218,33 @@ namespace TeknoParrotUi.Common
                         gameProfile.GameNameInternal = Path.GetFileNameWithoutExtension(file) + " (Metadata Missing)";
                     }
 
-                    lock (lockObject)
-                    {
-                        profileList.Add(gameProfile);
-                    }
+                    profileList.Add(gameProfile);
 
                     if (!File.Exists(gameProfile.IconName))
                     {
                         Debug.WriteLine($"{gameProfile.FileName} icon is missing! - {gameProfile.IconName}");
                     }
-                });
+                }
 
                 GameProfiles = profileList.OrderBy(x => x.GameNameInternal).ToList();
             }
 
-            Parallel.ForEach(userProfiles, file =>
+            foreach (var file in userProfiles)
             {
                 var gameProfile = JoystickHelper.DeSerializeGameProfile(file, false);
-                if (gameProfile == null) return;
+                if (gameProfile == null) continue;
+                var profileName = Path.GetFileNameWithoutExtension(file);
                 var isThereOther = origProfiles.FirstOrDefault(x => Path.GetFileName(x) == Path.GetFileName(file));
                 if (!string.IsNullOrWhiteSpace(isThereOther))
                 {
                     var other = JoystickHelper.DeSerializeGameProfile(isThereOther, true);
-                    if (other == null) return;
+                    if (other == null) continue;
 
                     if (other.GameProfileRevision == gameProfile.GameProfileRevision)
                     {
                         gameProfile.FileName = file;
-                        gameProfile.ProfileName = Path.GetFileNameWithoutExtension(file);
-                        gameProfile.IconName = "Icons/" + Path.GetFileNameWithoutExtension(file) + ".png";
+                        gameProfile.ProfileName = profileName;
+                        gameProfile.IconName = "Icons/" + profileName + ".png";
                         gameProfile.GameInfo = JoystickHelper.DeSerializeMetadata(file);
                         if (gameProfile.GameInfo != null)
                         {
@@ -196,16 +259,13 @@ namespace TeknoParrotUi.Common
                         {
                             gameProfile.GameNameInternal = Path.GetFileNameWithoutExtension(file) + " (Metadata Missing)";
                         }
-                        lock (userprofileList)
-                        {
-                            userprofileList.Add(gameProfile);
-                        }
+                        userprofileList.Add(gameProfile);
                     }
                     else
                     {
                         other.FileName = isThereOther;
-                        other.ProfileName = Path.GetFileNameWithoutExtension(file);
-                        other.IconName = "Icons/" + Path.GetFileNameWithoutExtension(file) + ".png";
+                        other.ProfileName = profileName;
+                        other.IconName = "Icons/" + profileName + ".png";
                         other.GameInfo = JoystickHelper.DeSerializeMetadata(file);
                         if (other.GameInfo != null)
                         {
@@ -220,14 +280,11 @@ namespace TeknoParrotUi.Common
                         {
                             other.GameNameInternal = Path.GetFileNameWithoutExtension(file) + " (Metadata Missing)";
                         }
-                        lock (userprofileList)
-                        {
-                            userprofileList.Add(other);
-                        }
-                        return;
+                        userprofileList.Add(other);
+                        continue;
                     }
                 }
-            });
+            }
             UserProfiles = userprofileList.OrderBy(x => x.GameNameInternal).ToList();
         }
 

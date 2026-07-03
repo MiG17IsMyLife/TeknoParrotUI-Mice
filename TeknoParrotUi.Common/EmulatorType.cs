@@ -20,6 +20,10 @@ namespace TeknoParrotUi.Common
         OpenParrotKonami,
         //SegaTools
         SegaTools,
+        // MiceTools
+        MiceTools,
+        // LinuxLoader / KittenTools
+        LinuxLoader,
         // New Linux Loader
         ElfLdr2,
         // Dolphin Crediar Fork (Triforce)

@@ -440,9 +440,6 @@
     <Compile Include="Views\DebugJVS.xaml.cs">
       <DependentUpon>DebugJVS.xaml</DependentUpon>
     </Compile>
-    <Compile Include="Views\DownloadControl.xaml.cs">
-      <DependentUpon>DownloadControl.xaml</DependentUpon>
-    </Compile>
     <Compile Include="Views\DownloadWindow.xaml.cs">
       <DependentUpon>DownloadWindow.xaml</DependentUpon>
     </Compile>
@@ -468,23 +465,11 @@
     <Compile Include="Views\GameRunning.xaml.cs">
       <DependentUpon>GameRunning.xaml</DependentUpon>
     </Compile>
-    <Compile Include="Views\GitHubUpdates.xaml.cs">
-      <DependentUpon>GitHubUpdates.xaml</DependentUpon>
-    </Compile>
-    <Compile Include="Views\ChangelogView.xaml.cs">
-      <DependentUpon>ChangelogView.xaml</DependentUpon>
-    </Compile>
     <Compile Include="Views\Library.xaml.cs">
       <DependentUpon>Library.xaml</DependentUpon>
     </Compile>
     <Compile Include="Views\Patreon.xaml.cs">
       <DependentUpon>Patreon.xaml</DependentUpon>
-    </Compile>
-    <Compile Include="Views\PoliciesWindow.xaml.cs">
-      <DependentUpon>PoliciesWindow.xaml</DependentUpon>
-    </Compile>
-    <Compile Include="Views\SetupWizard.xaml.cs">
-      <DependentUpon>SetupWizard.xaml</DependentUpon>
     </Compile>
     <Compile Include="Views\TeknoParrotOnline.xaml.cs">
       <DependentUpon>TeknoParrotOnline.xaml</DependentUpon>
@@ -494,9 +479,6 @@
     </Compile>
     <Compile Include="Views\Troubleshooting.xaml.cs">
       <DependentUpon>Troubleshooting.xaml</DependentUpon>
-    </Compile>
-    <Compile Include="Views\UpdaterDialog.xaml.cs">
-      <DependentUpon>UpdaterDialog.xaml</DependentUpon>
     </Compile>
     <Compile Include="Views\UserLogin.xaml.cs">
       <DependentUpon>UserLogin.xaml</DependentUpon>
@@ -554,10 +536,6 @@
       <SubType>Designer</SubType>
       <Generator>MSBuild:Compile</Generator>
     </Page>
-    <Page Include="Views\DownloadControl.xaml">
-      <Generator>MSBuild:Compile</Generator>
-      <SubType>Designer</SubType>
-    </Page>
     <Page Include="Views\DownloadWindow.xaml">
       <SubType>Designer</SubType>
       <Generator>MSBuild:Compile</Generator>
@@ -594,14 +572,6 @@
       <SubType>Designer</SubType>
       <Generator>MSBuild:Compile</Generator>
     </Page>
-    <Page Include="Views\GitHubUpdates.xaml">
-      <SubType>Designer</SubType>
-      <Generator>MSBuild:Compile</Generator>
-    </Page>
-    <Page Include="Views\ChangelogView.xaml">
-      <SubType>Designer</SubType>
-      <Generator>MSBuild:Compile</Generator>
-    </Page>
     <Page Include="Views\Library.xaml">
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
@@ -609,14 +579,6 @@
     <Page Include="Views\Patreon.xaml">
       <SubType>Designer</SubType>
       <Generator>MSBuild:Compile</Generator>
-    </Page>
-    <Page Include="Views\PoliciesWindow.xaml">
-      <SubType>Designer</SubType>
-      <Generator>MSBuild:Compile</Generator>
-    </Page>
-    <Page Include="Views\SetupWizard.xaml">
-      <Generator>MSBuild:Compile</Generator>
-      <SubType>Designer</SubType>
     </Page>
     <Page Include="Views\TeknoParrotOnline.xaml">
       <SubType>Designer</SubType>
@@ -627,10 +589,6 @@
       <Generator>MSBuild:Compile</Generator>
     </Page>
     <Page Include="Views\Troubleshooting.xaml">
-      <Generator>MSBuild:Compile</Generator>
-    </Page>
-    <Page Include="Views\UpdaterDialog.xaml">
-      <SubType>Designer</SubType>
       <Generator>MSBuild:Compile</Generator>
     </Page>
     <Page Include="Views\UserLogin.xaml">
@@ -725,6 +683,30 @@
     </None>
     <AppDesigner Include="Properties\" />
     <Resource Include="Resources\Inter-Regular.otf" />
+    <Content Include="..\MiceTools\mice.exe">
+      <Link>MiceTools\mice.exe</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\MiceTools\mice.dll">
+      <Link>MiceTools\mice.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\LinuxLoader\linuxloader.exe">
+      <Link>LinuxLoader\linuxloader.exe</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\LinuxLoader\SDL3.dll">
+      <Link>LinuxLoader\SDL3.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\LinuxLoader\mice.exe">
+      <Link>LinuxLoader\mice.exe</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\LinuxLoader\mice.dll">
+      <Link>LinuxLoader\mice.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
   <ItemGroup>
     <None Include="App.config">
@@ -779,9 +761,9 @@
     <ItemGroup>
       <MoveToLibFolder Include="$(OutputPath)System*.dll" />
       <MoveToLibFolder Include="$(OutputPath)Microsoft*.dll" />
-      <MoveToLibFolder Include="$(OutputPath)netstandard.dll" />
-      <MoveToLibFolder Include="$(OutputPath)Newtonsoft.Json.dll" />
-      <MoveToLibFolder Include="$(OutputPath)RawInput.Sharp.dll" />
+      <MoveToLibFolder Include="$(OutputPath)netstandard.dll" Condition="Exists('$(OutputPath)netstandard.dll')" />
+      <MoveToLibFolder Include="$(OutputPath)Newtonsoft.Json.dll" Condition="Exists('$(OutputPath)Newtonsoft.Json.dll')" />
+      <MoveToLibFolder Include="$(OutputPath)RawInput.Sharp.dll" Condition="Exists('$(OutputPath)RawInput.Sharp.dll')" />
       <MoveToLibFolder Include="$(OutputPath)SharpDX*.dll" />
       <MoveToLibFolder Include="$(OutputPath)TeknoParrotUi.Common*" />
       <MoveToCefSharpFolder Include="$(OutputPath)CefSharp*.dll" />

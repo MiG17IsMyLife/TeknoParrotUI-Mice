@@ -23,6 +23,7 @@ namespace TeknoParrotUi.Common
         BorderBreak,
         SegaInitialD,
         SegaInitialDLindbergh,
+        MiceInitialD,
         SegaRTuned,
         ChaseHq2,
         NamcoWmmt5,

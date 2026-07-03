@@ -51,8 +51,10 @@ namespace TeknoParrotUi.Common
             }
             catch (FileNotFoundException)
             {
-                MessageBoxHelper.InfoOK(Properties.Resources.FirstRun);
                 Lazydata.ParrotData = new ParrotData();
+                Lazydata.ParrotData.HasReadPolicies = true;
+                Lazydata.ParrotData.FirstTimeSetupComplete = true;
+                Lazydata.ParrotData.CheckForUpdates = false;
                 Serialize();
             }
             catch (Exception e)

@@ -964,14 +964,6 @@ namespace TeknoParrotUi.UserControls
             {
                 foreach (var game in modifiedGames)
                 {
-                    // Add debug information
-                    Console.WriteLine($"Saving profile for {game.GameName}");
-                    Console.WriteLine($"Profile has {game.Profile.JoystickButtons.Count} buttons");
-                    foreach (var button in game.Profile.JoystickButtons)
-                    {
-                        Console.WriteLine($"Button: {button.ButtonName}, Binding: {button.BindName}");
-                    }
-                    
                     JoystickHelper.SerializeGameProfile(game.Profile);
                     savedCount++;
                 }
@@ -986,17 +978,7 @@ namespace TeknoParrotUi.UserControls
             
             CleanUp();
             
-            // Use the same navigation logic as BtnGoBack
-            if (LaunchedFromSetupWizard && SetupWizardInstance != null)
-            {
-                LaunchedFromSetupWizard = false;
-                SetupWizardInstance.ReturnFromButtonConfig();
-            }
-            else
-            {
-                // Original code to return to library
-                _contentControl.Content = _library;
-            }
+            _contentControl.Content = _library;
         }
 
         private void CancelButton_Click(object sender, RoutedEventArgs e)
@@ -1136,24 +1118,9 @@ namespace TeknoParrotUi.UserControls
             StatusText.Text = string.Format(TeknoParrotUi.Properties.Resources.MultiGameButtonConfigButtonConfigurationApplied, totalChanges, selectedGames.Count);
         }
 
-        // Add these static properties at the class level
-        public static bool LaunchedFromSetupWizard { get; set; } = false;
-        public static Views.SetupWizard SetupWizardInstance { get; set; } = null;
-
-        // Modify the Go Back button click handler to check if we should return to setup wizard
         private void BtnGoBack(object sender, RoutedEventArgs e)
         {
-            // If we were launched from the setup wizard, return to it
-            if (LaunchedFromSetupWizard && SetupWizardInstance != null)
-            {
-                LaunchedFromSetupWizard = false;
-                SetupWizardInstance.ReturnFromButtonConfig();
-            }
-            else
-            {
-                // Original code to return to library
-                _contentControl.Content = _library;
-            }
+            _contentControl.Content = _library;
         }
 
         #endregion
