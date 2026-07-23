@@ -308,6 +308,7 @@
     <Compile Include="Converters\VirtualKeyToHex.cs" />
     <Compile Include="GameProfileLoader.cs" />
     <Compile Include="Helpers\DatXmlParser.cs" />
+    <Compile Include="Helpers\CgToolkitHelper.cs" />
     <Compile Include="Helpers\DllArchitectureChecker.cs" />
     <Compile Include="Helpers\GameErrorMessage.cs" />
     <Compile Include="Helpers\GenreTranslationHelper.cs" />
@@ -693,10 +694,6 @@
     </Content>
     <Content Include="..\LinuxLoader\linuxloader.exe">
       <Link>LinuxLoader\linuxloader.exe</Link>
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
-    <Content Include="..\LinuxLoader\SDL3.dll">
-      <Link>LinuxLoader\SDL3.dll</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Include="..\LinuxLoader\mice.exe">

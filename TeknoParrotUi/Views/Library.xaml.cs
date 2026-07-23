@@ -523,6 +523,13 @@ namespace TeknoParrotUi.Views
                 }
             }
 
+            if (gameProfile.EmulatorType == EmulatorType.LinuxLoader &&
+                !CgToolkitHelper.IsRuntimeAvailable(gameProfile.GamePath) &&
+                !MessageBoxHelper.WarningYesNo(CgToolkitHelper.MissingRuntimeWarning))
+            {
+                return false;
+            }
+
             if (gameProfile.EmulatorType == EmulatorType.MiceTools)
             {
                 var gameDir = Path.GetDirectoryName(gameProfile.GamePath);

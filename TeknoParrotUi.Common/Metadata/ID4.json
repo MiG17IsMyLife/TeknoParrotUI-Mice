@@ -13,6 +13,7 @@
   "general_issues": null,
   "wheel_rotation": "540",
   "supported_versions": [
-    "Rev. D"
+    "Rev. A",
+    "Rev. B"
   ]
 }

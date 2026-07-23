@@ -7,7 +7,7 @@
   <ExtraParameters></ExtraParameters>
   <TestMenuExtraParameters></TestMenuExtraParameters>
   <EmulationProfile>SegaInitialDLindbergh</EmulationProfile>
-  <GameProfileRevision>5</GameProfileRevision>
+  <GameProfileRevision>7</GameProfileRevision>
   <HasSeparateTestMode>true</HasSeparateTestMode>
   <Is64Bit>false</Is64Bit>
   <TestExecIs64Bit>false</TestExecIs64Bit>
@@ -15,7 +15,7 @@
   <ExecutableName>id4.elf</ExecutableName>
   <ExecutableName2>id4.elf</ExecutableName2>
   <HasTwoExecutables>true</HasTwoExecutables>
-  <GameVersion>Rev.D</GameVersion>
+  <GameVersion>Rev.A / Rev.B</GameVersion>
   <ConfigValues>
     <FieldInformation>
       <CategoryName>General</CategoryName>

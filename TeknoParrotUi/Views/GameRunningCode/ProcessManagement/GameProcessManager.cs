@@ -350,7 +350,16 @@ namespace TeknoParrotUi.Views.GameRunningCode.ProcessManagement
             if (input == null || !input.IsAxis)
                 return fallback;
 
-            return !input.IsAxisMinus;
+            var reverse = !input.IsAxisMinus;
+
+            // Honour the global Reverse Axis settings, matching what
+            // HandleGasBrakeForJvs does for natively emulated games.
+            if (analogType == AnalogType.Gas && Lazydata.ParrotData.ReverseAxisGas)
+                reverse = !reverse;
+            if (analogType == AnalogType.Brake && Lazydata.ParrotData.ReverseAxisBrake)
+                reverse = !reverse;
+
+            return reverse;
         }
 
         private int GetMiceXInputControllerIndex(params JoystickButtons[] buttons)
@@ -391,7 +400,16 @@ namespace TeknoParrotUi.Views.GameRunningCode.ProcessManagement
             if (input == null)
                 return fallback;
 
-            return input.IsAxisMinus;
+            var reverse = input.IsAxisMinus;
+
+            // Honour the global Reverse Axis settings, matching what
+            // HandleGasBrakeForJvs does for natively emulated games.
+            if (analogType == AnalogType.Gas && Lazydata.ParrotData.ReverseAxisGas)
+                reverse = !reverse;
+            if (analogType == AnalogType.Brake && Lazydata.ParrotData.ReverseAxisBrake)
+                reverse = !reverse;
+
+            return reverse;
         }
 
         private static string GetMiceXInputControlName(XInputButton input, string fallback)
@@ -577,7 +595,18 @@ namespace TeknoParrotUi.Views.GameRunningCode.ProcessManagement
         private int GetLinuxLoaderRegionValue()
         {
             if (IsInitialD4ExportProfile())
+            {
+                var keychipRegion = GetMiceTextValue(new[] { "Keychip Region", "Region", "InternalRegion" }, "USA").Trim();
+
+                if (keychipRegion.Equals("EXP", StringComparison.OrdinalIgnoreCase) ||
+                    keychipRegion.Equals("EXPORT", StringComparison.OrdinalIgnoreCase) ||
+                    keychipRegion == "2")
+                {
+                    return 2;
+                }
+
                 return 1;
+            }
 
             var region = GetMiceTextValue(new[] { "Region", "InternalRegion" }, "JPN").Trim();
 
