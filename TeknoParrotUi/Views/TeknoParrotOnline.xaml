@@ -46,7 +46,6 @@
             SelectionChanged="GameListCombo_SelectionChanged">
             <ComboBoxItem Content="{x:Static p:Resources.TPOAll}" Tag="{x:Static lobbylib:GameId.Any}" />
             <ComboBoxItem Content="{x:Static p:Resources.TPOInitialD4}" Tag="{x:Static lobbylib:GameId.ID4}" />
-            <ComboBoxItem Content="{x:Static p:Resources.TPOInitialD4Export}" Tag="{x:Static lobbylib:GameId.ID4Exp}" />
             <ComboBoxItem Content="{x:Static p:Resources.TPOInitialD5}" Tag="{x:Static lobbylib:GameId.ID5}" />
             <ComboBoxItem Content="{x:Static p:Resources.TPOInitialD6}" Tag="{x:Static lobbylib:GameId.ID6}" />
             <ComboBoxItem Content="{x:Static p:Resources.TPOInitialD7}" Tag="{x:Static lobbylib:GameId.ID7}" />
